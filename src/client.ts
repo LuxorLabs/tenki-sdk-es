@@ -616,8 +616,8 @@ export class TenkiSandbox implements AsyncDisposable {
     return { session, credentials: metadata };
   }
 
+  /** @deprecated Use {@link create}, which already waits for the session to be ready. */
   async createAndWait(options?: CreateOptions & { timeoutMs?: number }): Promise<Session> {
-    // Compatibility wrapper: create() already waits by default.
     const waitTimeoutMs =
       options?.timeoutMs ??
       options?.waitTimeoutMs ??

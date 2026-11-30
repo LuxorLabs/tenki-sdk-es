@@ -1410,6 +1410,7 @@ export class Session implements SessionHandle, AsyncDisposable {
     return attachments.length === 0 || attachments.every((attachment) => attachment.state === "DETACHED");
   }
 
+  /** @deprecated Use `session.git.clone`, `checkout`, `diff` or `log`. */
   async gitOperation(operation: string, args: Record<string, string>): Promise<string> {
     try {
       const resp = await this.rpcClient.gitOperation(
