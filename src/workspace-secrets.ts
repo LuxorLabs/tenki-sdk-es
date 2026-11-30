@@ -99,7 +99,7 @@ function metadata(secret: pb.Secret | undefined): WorkspaceSecret {
   };
 }
 
-function checkRepository(repository: string): void {
+export function checkRepository(repository: string): void {
   if (!/^[^/]+\/[^/]+$/.test(repository)) {
     throw new Error(`repository must be owner/name, got ${JSON.stringify(repository)}`);
   }

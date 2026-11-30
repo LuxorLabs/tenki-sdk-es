@@ -6,7 +6,9 @@ import { CLOUD_API_URL_ENVS, DEFAULT_BASE_URL } from "./constants.js";
 import { readEnv } from "./env.js";
 import { DrainingHttp2SessionManager } from "./http2-drain.js";
 import * as pb from "./internal/proto/tenki/cloud/workspace/v1beta1/secrets_pb.js";
+import * as variablesPb from "./internal/proto/tenki/cloud/workspace/v1beta1/variables_pb.js";
 import { Secrets } from "./workspace-secrets.js";
+import { Variables } from "./workspace-variables.js";
 
 export interface WorkspaceOptions {
   workspaceId?: string;
@@ -22,6 +24,7 @@ export interface WorkspaceOptions {
 /** Owns workspace scope, authentication, and connection lifetime. */
 export class WorkspaceClient implements AsyncDisposable {
   readonly secrets: Secrets;
+  readonly variables: Variables;
   private readonly sessionManager?: DrainingHttp2SessionManager;
   constructor(options: WorkspaceOptions = {}) {
     const token = resolveAuthToken(options.authToken, options.apiKey);
@@ -33,18 +36,21 @@ export class WorkspaceClient implements AsyncDisposable {
           undefined,
           options.rootCertificates !== undefined ? { ca: options.rootCertificates } : undefined,
         );
-    this.secrets = new Secrets(
-      options.workspaceId ?? "",
-      createClient(
-        pb.WorkspaceSecretsService,
-        options.transport ??
-          createGrpcTransport({
-            baseUrl,
-            defaultTimeoutMs: options.timeoutMs ?? 30_000,
-            sessionManager: this.sessionManager,
-            interceptors: [createAuthInterceptor(token)],
-          }),
-      ),
+    const transport =
+      options.transport ??
+      createGrpcTransport({
+        baseUrl,
+        defaultTimeoutMs: options.timeoutMs ?? 30_000,
+        sessionManager: this.sessionManager,
+        interceptors: [createAuthInterceptor(token)],
+      });
+    const workspaceId = options.workspaceId ?? "";
+    const secrets = createClient(pb.WorkspaceSecretsService, transport);
+    this.secrets = new Secrets(workspaceId, secrets);
+    this.variables = new Variables(
+      workspaceId,
+      createClient(variablesPb.WorkspaceVariablesService, transport),
+      secrets,
     );
   }
   async close(): Promise<void> {

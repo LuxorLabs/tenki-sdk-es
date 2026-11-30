@@ -262,6 +262,14 @@ export type {
   ListSecretsOptions,
   SecretRepositoryPageOptions,
 } from "./workspace-secrets.js";
+export { WorkspaceVariableError } from "./workspace-variables.js";
+export type {
+  WorkspaceVariable,
+  VariableAvailability,
+  CreateVariableOptions,
+  UpdateVariableOptions,
+  ListVariablesOptions,
+} from "./workspace-variables.js";
 
 export type { RuntimeSecretFile, RuntimeSecretReference } from "./secret-files.js";
 
