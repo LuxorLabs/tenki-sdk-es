@@ -14,6 +14,10 @@ export interface ExecResult {
   outputs: import("./options.js").Output[];
   stdout: Uint8Array;
   stderr: Uint8Array;
+  /** True when `maxOutputBytes` dropped stdout bytes. */
+  stdoutTruncated?: boolean;
+  /** True when `maxOutputBytes` dropped stderr bytes. */
+  stderrTruncated?: boolean;
   /** Guest terminal reason: "exit", "signaled", "timeout" or "grace_timeout". */
   reason?: string;
   /** Sandbox filesystem state observed while the command ran. */

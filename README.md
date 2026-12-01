@@ -177,7 +177,8 @@ await sandbox.create({ snapshotId: "snap_..." });
 
 `pause()` resolves once the session is `PAUSED`: the memory checkpoint is on the host and the RBD rootfs image is finalized.
 Ceph and R2 replication continue in the background after it resolves.
-It rejects with the rollback reason if a verified rollback restores `RUNNING`.
+It submits the pause like `pauseAsync()` and then waits like `waitPaused()`, so a slow pause does not hold a request open.
+It throws `PauseFailedError` if a verified rollback restores `RUNNING`.
 `pauseAsync()` returns after the service durably accepts the request and moves the session to `PAUSING` on a node that supports asynchronous pause.
 Acceptance does not mean the VM has stopped, so call `waitPaused()` before resuming or relying on the checkpoint.
 `waitPaused()` resolves at `PAUSED` and throws `PauseFailedError` if a verified rollback restores `RUNNING`.
@@ -314,6 +315,20 @@ controller.abort();
 
 The guest caps the request at its own configured maximum command timeout, and
 older guest-agents accept `timeoutMs` but ignore it, leaving the run unbounded.
+
+### Output size
+
+`exec` keeps all output by default. Pass `maxOutputBytes` to keep only the first
+that many bytes of each of stdout and stderr. The command keeps running and the
+rest of its output is read and dropped; `onOutput` and `stream` still receive every chunk.
+`stdoutTruncated` and `stderrTruncated` report whether anything was dropped:
+
+```typescript
+const result = await session.exec(["bash", "-lc", "make test"], { maxOutputBytes: 1024 * 1024 });
+if (result.stdoutTruncated) console.warn("stdout was cut at 1 MiB");
+```
+
+A negative or non-integer `maxOutputBytes` throws `InvalidArgumentError` before the command starts.
 
 ### Background processes and long-running services
 

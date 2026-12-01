@@ -64,6 +64,13 @@ export class FileTooLargeError extends SandboxError {
 export class InvalidStateError extends SandboxError {
   name = "InvalidStateError";
 }
+export class InvalidArgumentError extends SandboxError {
+  name = "InvalidArgumentError";
+}
+export class UnavailableError extends SandboxError {
+  name = "UnavailableError";
+  readonly retryable = true;
+}
 export class CommandTimeoutError extends SandboxError {
   name = "CommandTimeoutError";
 }
@@ -377,6 +384,10 @@ export function mapError(err: unknown): SandboxError {
   const cause = connectErr;
 
   switch (connectErr.code) {
+    case Code.InvalidArgument:
+      // connect codes a GOAWAY-cut stream ("protocol error: incomplete envelope") as InvalidArgument.
+      if (msg.includes("protocol error")) return new SandboxError(connectErr.message, { cause });
+      return new InvalidArgumentError(connectErr.message, { cause });
     case Code.Unauthenticated:
       return new UnauthorizedError(connectErr.message, { cause });
     case Code.PermissionDenied:
@@ -443,7 +454,7 @@ export function mapError(err: unknown): SandboxError {
       return new SandboxError(connectErr.message, { cause });
     case Code.Unavailable:
       if (msg.includes("ssh")) return new SSHUnavailableError(connectErr.message, { cause });
-      return new SandboxError(connectErr.message, { cause });
+      return new UnavailableError(connectErr.message, { cause });
     default:
       return new SandboxError(connectErr.message, { cause });
   }

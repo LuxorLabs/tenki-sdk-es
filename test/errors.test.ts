@@ -8,6 +8,7 @@ import {
   FileNotFoundError,
   GitOperationFailedError,
   InboundDisabledError,
+  InvalidArgumentError,
   InvalidStateError,
   mapError,
   PermissionDeniedError,
@@ -33,6 +34,7 @@ import {
   TemplateExistsError,
   TemplateNotFoundError,
   UnauthorizedError,
+  UnavailableError,
   VolumeInUseError,
   VolumeLimitExceededError,
   VolumeNotFoundError,
@@ -41,6 +43,7 @@ import {
 import {
   CapacityUnavailableError as PublicCapacityUnavailableError,
   DataPlaneNotReadyError as PublicDataPlaneNotReadyError,
+  InvalidArgumentError as PublicInvalidArgumentError,
   RegistryImageNotFoundError as PublicRegistryImageNotFoundError,
   ResumeFailedError as PublicResumeFailedError,
   SnapshotNotDurableError as PublicSnapshotNotDurableError,
@@ -48,9 +51,15 @@ import {
   StorageConnectionNotFoundError as PublicStorageConnectionNotFoundError,
   StorageMountAttachCancelledError as PublicStorageMountAttachCancelledError,
   StorageMountNotFoundError as PublicStorageMountNotFoundError,
+  UnavailableError as PublicUnavailableError,
 } from "../src/index.js";
 
 describe("mapError", () => {
+  it("exports InvalidArgumentError and UnavailableError from the package entrypoint", () => {
+    expect(PublicInvalidArgumentError).toBe(InvalidArgumentError);
+    expect(PublicUnavailableError).toBe(UnavailableError);
+  });
+
   it("preserves the TemplateBuildFailedError ErrorOptions constructor", () => {
     const cause = new Error("remote failure");
     expect(new TemplateBuildFailedError("build failed", { cause }).cause).toBe(cause);
@@ -361,6 +370,32 @@ describe("mapError", () => {
 
     it("maps Unavailable with 'ssh'", () => {
       expect(mapError(connectErr(Code.Unavailable, "ssh not ready"))).toBeInstanceOf(SSHUnavailableError);
+    });
+
+    it("maps other Unavailable to a retryable UnavailableError", () => {
+      const mapped = mapError(connectErr(Code.Unavailable, "paused source is still being torn down, retry shortly"));
+      expect(mapped).toBeInstanceOf(UnavailableError);
+      expect(mapped).toBeInstanceOf(SandboxError);
+      expect((mapped as UnavailableError).retryable).toBe(true);
+      expect(mapped.message).toContain("still being torn down");
+    });
+
+    it("maps InvalidArgument to InvalidArgumentError", () => {
+      const mapped = mapError(connectErr(Code.InvalidArgument, "cwd ../outside: invalid argument"));
+      expect(mapped).toBeInstanceOf(InvalidArgumentError);
+      expect(mapped).toBeInstanceOf(SandboxError);
+      expect(mapped.name).toBe("InvalidArgumentError");
+    });
+
+    it("keeps a GOAWAY-cut stream's InvalidArgument 'protocol error' a plain SandboxError", () => {
+      const mapped = mapError(connectErr(Code.InvalidArgument, "protocol error: incomplete envelope: unexpected EOF"));
+      expect(mapped).not.toBeInstanceOf(InvalidArgumentError);
+      expect(mapped.constructor).toBe(SandboxError);
+      expect(mapped.message).toContain("protocol error");
+    });
+
+    it("keeps the data-plane-not-ready mapping ahead of the new codes", () => {
+      expect(mapError(connectErr(Code.Unimplemented, "HTTP 404"))).toBeInstanceOf(DataPlaneNotReadyError);
     });
 
     it("maps unknown code to SandboxError", () => {

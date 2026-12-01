@@ -3,7 +3,16 @@ import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { DataPlaneNotReadyError, FileNotFoundError, PauseFailedError, UnauthorizedError } from "../src/errors.js";
+import {
+  DataPlaneNotReadyError,
+  FileNotFoundError,
+  InvalidStateError,
+  PauseFailedError,
+  SessionNotFoundError,
+  SessionTerminatedError,
+  UnauthorizedError,
+  UnavailableError,
+} from "../src/errors.js";
 import {
   CreateSessionCredentialResponseSchema,
   DataPlaneRouteStatus,
@@ -105,7 +114,7 @@ describe("Session streaming", () => {
 
     await expect(makeSession(makeRpcClient(), dataPlane).exec("pwd", { cwd: "../outside" })).rejects.toEqual(
       expect.objectContaining({
-        name: "SandboxError",
+        name: "InvalidArgumentError",
         message: expect.stringContaining("invalid argument"),
       }),
     );
@@ -627,6 +636,16 @@ describe("Session streaming", () => {
 
   it("pause and resume refresh local state", async () => {
     const rpcClient = makeRpcClient();
+    rpcClient.getSession = vi.fn(async () =>
+      create(GetSessionResponseSchema, {
+        session: create(SandboxSessionSchema, {
+          id: "session-1",
+          state: SessionState.PAUSED,
+          ownerType: "SERVICE",
+          ownerId: "self",
+        }),
+      }),
+    );
     const session = makeSession(rpcClient, makeDataPlaneRunClient());
     const pausedCredential = { stop: vi.fn() };
     (session as any).dataPlaneEndpoint = "http://old-data-plane.test";
@@ -635,8 +654,8 @@ describe("Session streaming", () => {
 
     await session.pause();
     expect(session.state).toBe("PAUSED");
-    expect(rpcClient.pauseSession).toHaveBeenLastCalledWith(expect.objectContaining({ async: false }));
-    expect(rpcClient.getSession).not.toHaveBeenCalled();
+    expect(rpcClient.pauseSession).toHaveBeenLastCalledWith(expect.objectContaining({ async: true }));
+    expect(rpcClient.getSession).toHaveBeenCalledTimes(1);
     expect(pausedCredential.stop).toHaveBeenCalledTimes(1);
     expect((session as any).dataPlaneEndpoint).toBe("");
     expect((session as any).dataPlaneCredential).toBeUndefined();
@@ -661,6 +680,7 @@ describe("Session streaming", () => {
     await session.pauseAsync();
     expect(session.state).toBe("PAUSING");
     expect(rpcClient.pauseSession).toHaveBeenLastCalledWith(expect.objectContaining({ async: true }));
+    expect(rpcClient.getSession).toHaveBeenCalledTimes(1);
 
     await session.resumeAsync();
     expect(session.state).toBe("RESUMING");
@@ -1427,5 +1447,258 @@ describe("Session waitPaused", () => {
     const session = makeSession(rpcClient, makeDataPlaneRunClient());
 
     await expect(session.waitPaused(10_000)).rejects.toBeInstanceOf(PauseFailedError);
+  });
+});
+
+function sessionProtoInState(state: SessionState, terminalError = "") {
+  return create(SandboxSessionSchema, {
+    id: "session-1",
+    state,
+    ownerType: "SERVICE",
+    ownerId: "self",
+    terminalError,
+  });
+}
+
+function getSessionStates(states: SessionState[], terminalError = "") {
+  let call = 0;
+  return vi.fn(async () =>
+    create(GetSessionResponseSchema, {
+      session: sessionProtoInState(states[Math.min(call++, states.length - 1)]!, terminalError),
+    }),
+  );
+}
+
+describe("Session terminal-state waits", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("waitPaused throws SessionTerminatedError with the terminal reason", async () => {
+    const rpcClient = makeRpcClient();
+    rpcClient.getSession = getSessionStates([SessionState.TERMINATED], "host lost");
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    const err = await session.waitPaused(10_000).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SessionTerminatedError);
+    expect((err as Error).message).toBe("session entered terminal state: TERMINATED: host lost");
+  });
+
+  it("waitResumed throws SessionTerminatedError without a reason suffix when none is set", async () => {
+    const rpcClient = makeRpcClient();
+    rpcClient.getSession = getSessionStates([SessionState.TERMINATING]);
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    const err = await session.waitResumed(10_000).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SessionTerminatedError);
+    expect((err as Error).message).toBe("session entered terminal state: TERMINATING");
+  });
+
+  it("waitReady keeps the message unwrapped on the stream path", async () => {
+    const rpcClient = makeRpcClient();
+    rpcClient.waitSession = vi.fn(() =>
+      (async function* () {
+        yield create(WaitSessionResponseSchema, { session: sessionProtoInState(SessionState.TERMINATED, "boom") });
+      })(),
+    );
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+    (session as any).state = "CREATING";
+
+    const err = await session.waitReady(1_000).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(SessionTerminatedError);
+    expect((err as Error).message).toBe("session entered terminal state: TERMINATED: boom");
+  });
+
+  it("waitReady throws SessionTerminatedError on the polling path", async () => {
+    const rpcClient = makeRpcClient();
+    rpcClient.waitSession = vi.fn(() => {
+      throw new ConnectError("unimplemented", Code.Unimplemented);
+    });
+    rpcClient.getSession = getSessionStates([SessionState.TERMINATED], "boom");
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+    (session as any).state = "CREATING";
+
+    await expect(session.waitReady(1_000)).rejects.toBeInstanceOf(SessionTerminatedError);
+  });
+
+  it("never retries a SessionTerminatedError from a wait", () => {
+    const terminal = new SessionTerminatedError("session entered terminal state: TERMINATED: connection reset by peer");
+    expect(isRetryableWaitStreamError(terminal)).toBe(false);
+    expect(isRetryableWaitPollError(terminal)).toBe(false);
+  });
+});
+
+describe("Session pause", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("submits an async pause and polls until PAUSED", async () => {
+    const rpcClient = makeRpcClient();
+    rpcClient.getSession = getSessionStates([SessionState.PAUSING, SessionState.PAUSED]);
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    await session.pause();
+
+    expect(rpcClient.pauseSession).toHaveBeenCalledTimes(1);
+    expect(rpcClient.pauseSession).toHaveBeenCalledWith(expect.objectContaining({ async: true }));
+    expect(rpcClient.getSession).toHaveBeenCalledTimes(2);
+    expect(session.state).toBe("PAUSED");
+  });
+
+  it("returns without polling when the host paused synchronously", async () => {
+    const rpcClient = makeRpcClient();
+    rpcClient.pauseSession = vi.fn(async () =>
+      create(PauseSessionResponseSchema, { session: sessionProtoInState(SessionState.PAUSED) }),
+    );
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    await session.pause();
+
+    expect(rpcClient.getSession).not.toHaveBeenCalled();
+    expect(session.state).toBe("PAUSED");
+  });
+
+  it("surfaces a rolled-back pause as PauseFailedError", async () => {
+    const rpcClient = makeRpcClient();
+    rpcClient.getSession = getSessionStates([SessionState.PAUSING, SessionState.RUNNING]);
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    await expect(session.pause()).rejects.toBeInstanceOf(PauseFailedError);
+  });
+
+  it("surfaces a session that terminates while pausing as SessionTerminatedError", async () => {
+    const rpcClient = makeRpcClient();
+    rpcClient.getSession = getSessionStates([SessionState.TERMINATED]);
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    await expect(session.pause()).rejects.toBeInstanceOf(SessionTerminatedError);
+  });
+
+  it("raises a rejected PauseSession without polling", async () => {
+    const rpcClient = makeRpcClient();
+    rpcClient.pauseSession = vi.fn(async () => {
+      throw new ConnectError("cannot pause session in current state", Code.FailedPrecondition);
+    });
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    await expect(session.pause()).rejects.toBeInstanceOf(InvalidStateError);
+    expect(rpcClient.getSession).not.toHaveBeenCalled();
+  });
+
+  it("keeps polling through a transient Unavailable poll", async () => {
+    const rpcClient = makeRpcClient();
+    let polls = 0;
+    rpcClient.getSession = vi.fn(async () => {
+      if (++polls === 1) throw new ConnectError("HTTP status 503 Service Unavailable", Code.Unavailable);
+      return create(GetSessionResponseSchema, { session: sessionProtoInState(SessionState.PAUSED) });
+    });
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    await session.pause();
+
+    expect(rpcClient.getSession).toHaveBeenCalledTimes(2);
+    expect(session.state).toBe("PAUSED");
+  });
+});
+
+describe("Session resume", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const tornDown = () => new ConnectError("paused source is still being torn down, retry shortly", Code.Unavailable);
+  const resumed = () => create(ResumeSessionResponseSchema, { session: sessionProtoInState(SessionState.RUNNING) });
+
+  function pausedSession(rpcClient: ReturnType<typeof makeRpcClient>) {
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+    (session as any).state = "PAUSED";
+    return session;
+  }
+
+  it("retries the teardown race with exponential backoff capped at 5s", async () => {
+    vi.useFakeTimers();
+    const rpcClient = makeRpcClient();
+    const start = Date.now();
+    const callTimes: number[] = [];
+    rpcClient.resumeSession = vi.fn(async () => {
+      callTimes.push(Date.now() - start);
+      if (callTimes.length < 6) throw tornDown();
+      return resumed();
+    });
+    const session = pausedSession(rpcClient);
+
+    const pending = session.resume();
+    await vi.advanceTimersByTimeAsync(17_000);
+    await pending;
+
+    expect(callTimes).toEqual([0, 1_000, 3_000, 7_000, 12_000, 17_000]);
+    expect(session.state).toBe("RUNNING");
+    expect(rpcClient.getSession).not.toHaveBeenCalled();
+  });
+
+  it("raises the last UnavailableError once the 60s budget is spent", async () => {
+    vi.useFakeTimers();
+    const rpcClient = makeRpcClient();
+    const start = Date.now();
+    const callTimes: number[] = [];
+    rpcClient.resumeSession = vi.fn(async () => {
+      callTimes.push(Date.now() - start);
+      throw tornDown();
+    });
+    const session = pausedSession(rpcClient);
+
+    const assertion = expect(session.resume()).rejects.toSatisfy(
+      (err) => err instanceof UnavailableError && err.message.includes("still being torn down"),
+    );
+    await vi.advanceTimersByTimeAsync(70_000);
+    await assertion;
+
+    expect(callTimes.at(-1)).toBe(60_000);
+    expect(callTimes.every((t) => t <= 60_000)).toBe(true);
+  });
+
+  it.each([Code.Unavailable, Code.NotFound])("waitResumed waits through transient poll code %s", async (code) => {
+    vi.useFakeTimers();
+    const rpcClient = makeRpcClient();
+    const get = getSessionStates([SessionState.RESUMING, SessionState.RUNNING]);
+    rpcClient.getSession = vi.fn().mockRejectedValueOnce(new ConnectError("transient", code)).mockImplementation(get);
+    const session = pausedSession(rpcClient);
+    const pending = session.waitResumed(60_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    await pending;
+    expect(session.state).toBe("RUNNING");
+    expect(rpcClient.getSession).toHaveBeenCalledTimes(3);
+  });
+
+  it.each([
+    ["FailedPrecondition", new ConnectError("cannot resume session in current state PAUSING", Code.FailedPrecondition)],
+    ["NotFound", new ConnectError("session not found", Code.NotFound)],
+    ["Internal", new ConnectError("restore failed", Code.Internal)],
+  ])("raises %s immediately without retrying", async (_name, error) => {
+    const rpcClient = makeRpcClient();
+    rpcClient.resumeSession = vi.fn(async () => {
+      throw error;
+    });
+    const session = pausedSession(rpcClient);
+
+    await expect(session.resume()).rejects.toThrow(error.rawMessage);
+    expect(rpcClient.resumeSession).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops retrying when a retry fails with a non-retryable error", async () => {
+    vi.useFakeTimers();
+    const rpcClient = makeRpcClient();
+    let calls = 0;
+    rpcClient.resumeSession = vi.fn(async () => {
+      throw ++calls === 1 ? tornDown() : new ConnectError("session not found", Code.NotFound);
+    });
+    const session = pausedSession(rpcClient);
+
+    const assertion = expect(session.resume()).rejects.toBeInstanceOf(SessionNotFoundError);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await assertion;
+    expect(rpcClient.resumeSession).toHaveBeenCalledTimes(2);
   });
 });

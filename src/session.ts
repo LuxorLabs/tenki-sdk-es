@@ -22,6 +22,7 @@ import {
   FileNotFoundError,
   FileTooLargeError,
   ForkFailedError,
+  InvalidArgumentError,
   InvalidStateError,
   isDataPlaneEdgeNotReady,
   isPausedSessionStateError,
@@ -31,8 +32,10 @@ import {
   ResumeFailedError,
   ResumeWaitTimeoutError,
   SessionNotFoundError,
+  SessionTerminatedError,
   TemplateRuntimeFailedError,
   terminalDataPlaneNotReadyError,
+  UnavailableError,
 } from "./errors.js";
 import {
   list as listFs,
@@ -144,6 +147,10 @@ import { emitWarnings, sandboxWarningsFromProto, type SandboxWarning, type Warni
 // before waitResumed has observed RESUMING from the server.
 const RESUME_REVERT_GRACE_MS = 3_000;
 const PAUSE_REVERT_GRACE_MS = 3_000;
+// Retries ResumeSession while the paused source is still being torn down.
+const RESUME_RETRY_BUDGET_MS = 60_000;
+const RESUME_RETRY_INITIAL_BACKOFF_MS = 1_000;
+const RESUME_RETRY_MAX_BACKOFF_MS = 5_000;
 
 export type SessionState =
   | "UNSPECIFIED"
@@ -706,6 +713,7 @@ export class Session implements SessionHandle, AsyncDisposable {
   }
 
   async exec(command: string | string[], options?: ExecOptions): Promise<ExecResult> {
+    const maxOutputBytes = maxOutputBytesFrom(options);
     const argv = normalizeArgv(command, options?.args);
     const proc = run(this, argv, {
       cwd: options?.cwd,
@@ -714,15 +722,17 @@ export class Session implements SessionHandle, AsyncDisposable {
       stdin: undefined,
       timeoutMs: options?.timeoutMs,
       signal: options?.signal,
+      // A capped exec keeps its own bounded copy, so the run must not retain every chunk.
+      streamOnly: maxOutputBytes > 0,
     });
     void proc.stdin.close().catch(() => {});
     const stdoutChunks: Uint8Array[] = [];
     const stderrChunks: Uint8Array[] = [];
     const outputs: Output[] = [];
 
-    await Promise.all([
-      collectReadableOutputs(proc.stdout, false, stdoutChunks, outputs, options?.onOutput),
-      collectReadableOutputs(proc.stderr, true, stderrChunks, outputs, options?.onOutput),
+    const [stdoutTruncated, stderrTruncated] = await Promise.all([
+      collectReadableOutputs(proc.stdout, false, stdoutChunks, outputs, maxOutputBytes, options?.onOutput),
+      collectReadableOutputs(proc.stderr, true, stderrChunks, outputs, maxOutputBytes, options?.onOutput),
     ]);
     const result = await proc;
     return {
@@ -737,6 +747,8 @@ export class Session implements SessionHandle, AsyncDisposable {
       outputs,
       stdout: concatUint8Arrays(stdoutChunks),
       stderr: concatUint8Arrays(stderrChunks),
+      stdoutTruncated,
+      stderrTruncated,
     };
   }
 
@@ -744,6 +756,7 @@ export class Session implements SessionHandle, AsyncDisposable {
     if (options?.onOutput) {
       throw new Error("Session.stream does not support onOutput; consume chunks with stream.next() instead");
     }
+    const maxOutputBytes = maxOutputBytesFrom(options);
     const argv = normalizeArgv(command, options?.args);
     const proc = run(this, argv, {
       cwd: options?.cwd,
@@ -751,10 +764,12 @@ export class Session implements SessionHandle, AsyncDisposable {
       withSecrets: options?.withSecrets,
       timeoutMs: options?.timeoutMs,
       signal: options?.signal,
+      // The stream keeps its own capped copy for the result, so the run must not retain every chunk.
+      streamOnly: true,
     });
     await proc.pid;
     void proc.stdin.close().catch(() => {});
-    return streamFromRunHandle(this.id, argv[0], argv.slice(1), proc);
+    return streamFromRunHandle(this.id, argv[0], argv.slice(1), proc, maxOutputBytes);
   }
 
   dial(unixSocketPath: string, options?: DialOptions): Promise<DialStream> {
@@ -1006,7 +1021,7 @@ export class Session implements SessionHandle, AsyncDisposable {
         if (resp.session) this.applyProto(resp.session);
       } catch (err) {
         const mapped = mapError(err);
-        if (mapped instanceof SessionNotFoundError) {
+        if (mapped instanceof SessionNotFoundError || mapped instanceof UnavailableError) {
           await sleep(pollBackoffMs(attempt), signal);
           attempt++;
           continue;
@@ -1026,9 +1041,9 @@ export class Session implements SessionHandle, AsyncDisposable {
     throw new Error(`timeout waiting for session ${this.id} to pause`);
   }
 
-  private terminalStateError(): Error {
+  private terminalStateError(): SessionTerminatedError {
     const suffix = this.terminalError ? `: ${this.terminalError}` : "";
-    return new Error(`session entered terminal state: ${this.state}${suffix}`);
+    return new SessionTerminatedError(`session entered terminal state: ${this.state}${suffix}`);
   }
 
   // Permanently free this handle's local data plane without terminating the sandbox.
@@ -1432,16 +1447,16 @@ export class Session implements SessionHandle, AsyncDisposable {
 
   /** Pauses the sandbox. Its paused state is deleted, even for sticky sandboxes, at `pauseExpiresAt`; take a snapshot while it runs to keep it longer. */
   async pause(): Promise<void> {
-    return this.pauseWithAsync(false);
+    // Submit asynchronously so a slow pause cannot outlive a gateway timeout.
+    await this.pauseAsync();
+    if (this.state !== "PAUSED") await this.waitPaused();
   }
 
   async pauseAsync(): Promise<void> {
-    return this.pauseWithAsync(true);
-  }
-
-  private async pauseWithAsync(async: boolean): Promise<void> {
     try {
-      const resp = await this.rpcClient.pauseSession(create(PauseSessionRequestSchema, { sessionId: this.id, async }));
+      const resp = await this.rpcClient.pauseSession(
+        create(PauseSessionRequestSchema, { sessionId: this.id, async: true }),
+      );
       if (resp.session) this.applyProto(resp.session);
       this.resetDataPlane();
     } catch (err) {
@@ -1452,6 +1467,7 @@ export class Session implements SessionHandle, AsyncDisposable {
   /**
    * Resume and resolve once the session is RUNNING; joins a resume already in flight.
    * Throws ResumeWaitTimeoutError if the call deadline passes first; the resume may still land.
+   * Retries UnavailableError, such as a paused source still being torn down, for up to 60s.
    */
   async resume(): Promise<void> {
     return this.resumeWithAsync(false);
@@ -1463,21 +1479,30 @@ export class Session implements SessionHandle, AsyncDisposable {
   }
 
   private async resumeWithAsync(async: boolean): Promise<void> {
-    try {
-      const resp = await this.rpcClient.resumeSession(
-        create(ResumeSessionRequestSchema, { sessionId: this.id, async }),
-      );
-      if (resp.session) this.applyProto(resp.session);
-      this.resetDataPlane();
-    } catch (err) {
-      // The deadline ends the wait for RUNNING, not necessarily the resume.
-      if (!async && err instanceof ConnectError && err.code === Code.DeadlineExceeded) {
-        throw new ResumeWaitTimeoutError(
-          `session ${this.id} did not resume before the deadline; it may still be resuming, call waitResumed to keep waiting`,
-          { cause: err },
+    const deadline = Date.now() + RESUME_RETRY_BUDGET_MS;
+    let backoff = RESUME_RETRY_INITIAL_BACKOFF_MS;
+    for (;;) {
+      try {
+        const resp = await this.rpcClient.resumeSession(
+          create(ResumeSessionRequestSchema, { sessionId: this.id, async }),
         );
+        if (resp.session) this.applyProto(resp.session);
+        this.resetDataPlane();
+        return;
+      } catch (err) {
+        // The deadline ends the wait for RUNNING, not necessarily the resume.
+        if (!async && err instanceof ConnectError && err.code === Code.DeadlineExceeded) {
+          throw new ResumeWaitTimeoutError(
+            `session ${this.id} did not resume before the deadline; it may still be resuming, call waitResumed to keep waiting`,
+            { cause: err },
+          );
+        }
+        const mapped = mapError(err);
+        const remaining = deadline - Date.now();
+        if (!(mapped instanceof UnavailableError) || remaining <= 0) throw mapped;
+        await sleep(Math.min(backoff, remaining));
+        backoff = Math.min(backoff * 2, RESUME_RETRY_MAX_BACKOFF_MS);
       }
-      throw mapError(err);
     }
   }
 
@@ -1606,15 +1631,27 @@ export function isTerminal(state: SessionState): boolean {
   return state === "TERMINATED" || state === "TERMINATING";
 }
 
-function streamFromRunHandle(sessionId: string, command: string, args: string[], proc: ProcessRunHandle): Stream {
+function streamFromRunHandle(
+  sessionId: string,
+  command: string,
+  args: string[],
+  proc: ProcessRunHandle,
+  maxOutputBytes: number,
+): Stream {
   const controller = new AbortController();
   const stream = new Stream(controller);
+  const stdoutCap = new OutputCap(maxOutputBytes);
+  const stderrCap = new OutputCap(maxOutputBytes);
+  const stdoutChunks: Uint8Array[] = [];
+  const stderrChunks: Uint8Array[] = [];
 
-  void pumpRunReadable(stream, proc.stdout, false);
-  void pumpRunReadable(stream, proc.stderr, true);
+  const pumps = Promise.all([
+    pumpRunReadable(stream, proc.stdout, false, stdoutCap, stdoutChunks),
+    pumpRunReadable(stream, proc.stderr, true, stderrCap, stderrChunks),
+  ]);
   void (async () => {
     try {
-      const result = await proc;
+      const [result] = await Promise.all([proc, pumps]);
       stream.finish({
         sessionId,
         command,
@@ -1625,8 +1662,10 @@ function streamFromRunHandle(sessionId: string, command: string, args: string[],
         reason: result.reason,
         disk: result.disk,
         outputs: [],
-        stdout: result.stdout,
-        stderr: result.stderr,
+        stdout: concatUint8Arrays(stdoutChunks),
+        stderr: concatUint8Arrays(stderrChunks),
+        stdoutTruncated: stdoutCap.truncated,
+        stderrTruncated: stderrCap.truncated,
       });
     } catch (err) {
       stream.fail(err);
@@ -1638,12 +1677,21 @@ function streamFromRunHandle(sessionId: string, command: string, args: string[],
   return stream;
 }
 
-async function pumpRunReadable(stream: Stream, readable: ReadableStream<Uint8Array>, isStderr: boolean): Promise<void> {
+/** Pushes every chunk to `stream` and keeps what fits under `cap` in `retained`. */
+async function pumpRunReadable(
+  stream: Stream,
+  readable: ReadableStream<Uint8Array>,
+  isStderr: boolean,
+  cap: OutputCap,
+  retained: Uint8Array[],
+): Promise<void> {
   const reader = readable.getReader();
   for (;;) {
     const { done, value } = await reader.read();
     if (done) return;
     stream.push({ data: value, isStderr, isFinal: false });
+    const kept = cap.retain(value);
+    if (kept) retained.push(kept);
   }
 }
 
@@ -1660,18 +1708,63 @@ async function* streamReadableOutputs(readable: ReadableStream<Uint8Array>, isSt
   }
 }
 
+/** Collects one stream, retaining at most `maxBytes` (0 = unlimited); resolves true if bytes were dropped. */
 async function collectReadableOutputs(
   readable: ReadableStream<Uint8Array>,
   isStderr: boolean,
   chunks: Uint8Array[],
   outputs: Output[],
+  maxBytes: number,
   onOutput?: (output: Output) => void,
-): Promise<void> {
-  for await (const output of streamReadableOutputs(readable, isStderr)) {
-    onOutput?.(output);
-    outputs.push(output);
-    chunks.push(new Uint8Array(output.data));
+): Promise<boolean> {
+  const cap = new OutputCap(maxBytes);
+  try {
+    for await (const output of streamReadableOutputs(readable, isStderr)) {
+      onOutput?.(output);
+      const data = cap.retain(output.data);
+      if (!data) continue;
+      const kept = data === output.data ? output : { ...output, data };
+      outputs.push(kept);
+      chunks.push(new Uint8Array(kept.data));
+    }
+  } catch (err) {
+    // Cancel so a stream-only run never stalls on output nobody will read.
+    void readable.cancel(err).catch(() => {});
+    throw err;
   }
+  return cap.truncated;
+}
+
+/** OutputCap retains the first `maxBytes` of one output stream (0 = unlimited) and records any drop. */
+class OutputCap {
+  truncated = false;
+  private retained = 0;
+
+  constructor(private readonly maxBytes: number) {}
+
+  /** Returns the part of `data` that still fits, or undefined once the cap is full. */
+  retain(data: Uint8Array): Uint8Array | undefined {
+    if (this.maxBytes <= 0) return data;
+    const room = this.maxBytes - this.retained;
+    if (data.byteLength <= room) {
+      this.retained += data.byteLength;
+      return data;
+    }
+    this.truncated = true;
+    if (room <= 0) return undefined;
+    this.retained = this.maxBytes;
+    // slice copies, so the retained bytes do not pin the whole chunk.
+    return data.slice(0, room);
+  }
+}
+
+/** Returns the validated `maxOutputBytes`, 0 when unset. */
+function maxOutputBytesFrom(options?: ExecOptions): number {
+  const maxOutputBytes = options?.maxOutputBytes ?? 0;
+  if (!Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0) {
+    throw new InvalidArgumentError(`maxOutputBytes must be a non-negative integer, got ${maxOutputBytes}`);
+  }
+  return maxOutputBytes;
 }
 
 /** A timed-out run can arrive as exitCode 0, so timedOut outranks the exit code. */

@@ -158,6 +158,11 @@ export interface ExecOptions {
   onOutput?: (output: Output) => void;
   /** Signals the guest process and rejects the call with the signal's reason. */
   signal?: AbortSignal;
+  /**
+   * Keep at most this many bytes of each of stdout and stderr in the result; the rest is read and dropped.
+   * Omitted or `0` means unlimited. `onOutput` and `stream()` still receive every chunk.
+   */
+  maxOutputBytes?: number;
 }
 
 /** One secret binding of a session and the version it now carries; values never leave the engine. */

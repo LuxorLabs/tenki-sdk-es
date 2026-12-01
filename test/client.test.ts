@@ -3,7 +3,12 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TenkiSandbox } from "../src/client.js";
-import { InvalidAuthTokenError, InvalidResourceConfigError, WaitReadyFailedError } from "../src/errors.js";
+import {
+  InvalidAuthTokenError,
+  InvalidResourceConfigError,
+  SessionTerminatedError,
+  WaitReadyFailedError,
+} from "../src/errors.js";
 import {
   CreateSessionRequestSchema,
   CreateSessionResponseSchema,
@@ -498,7 +503,33 @@ describe("TenkiSandbox client TLS options", () => {
     const err: unknown = await client.create().catch((error: unknown) => error);
 
     expect(err).not.toBeInstanceOf(WaitReadyFailedError);
-    expect(err).toHaveProperty("message", expect.stringContaining("sandbox provisioned but readiness check failed"));
+    expect(err).toBeInstanceOf(SessionTerminatedError);
+    expect(err).toHaveProperty(
+      "message",
+      "session entered terminal state: TERMINATED: sandbox provisioned but readiness check failed",
+    );
+  });
+
+  it("throws SessionTerminatedError when the created session is already terminal", async () => {
+    connectMock.createClient.mockReturnValue({
+      createSession: vi.fn(async () =>
+        create(CreateSessionResponseSchema, {
+          session: create(SandboxSessionSchema, {
+            id: "session-1",
+            state: SessionState.TERMINATED,
+            ownerType: "SERVICE",
+            ownerId: "self",
+            terminalError: "image pull failed",
+          }),
+        }),
+      ),
+    });
+    const client = new TenkiSandbox({ authToken: "tk_test" });
+
+    const err: unknown = await client.create().catch((error: unknown) => error);
+
+    expect(err).toBeInstanceOf(SessionTerminatedError);
+    expect(err).toHaveProperty("message", "session entered terminal state: TERMINATED: image pull failed");
   });
 
   it("preserves template-spec wait defaults when readiness waiting fails", async () => {

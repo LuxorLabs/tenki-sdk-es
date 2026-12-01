@@ -543,7 +543,7 @@ describe("run() exit-reason routing", () => {
     (session as any).dataPlaneVerifiedClient = (session as any).dataPlaneClient;
     const proc = run(session, ["echo"]);
 
-    await expect(proc).rejects.toMatchObject({ name: "SandboxError" });
+    await expect(proc).rejects.toMatchObject({ name: "UnavailableError", retryable: true });
     expect((session as any).dataPlaneClient.run).toHaveBeenCalledOnce();
   });
 

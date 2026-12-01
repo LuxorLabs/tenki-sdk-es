@@ -36,6 +36,7 @@ import { readEnv } from "./env.js";
 import {
   InvalidTemplateSpecError,
   mapError,
+  SessionTerminatedError,
   SnapshotFailedError,
   SnapshotNotFoundError,
   SnapshotWaitTimeoutError,
@@ -597,7 +598,7 @@ export class TenkiSandbox implements AsyncDisposable {
     if (isReady(session.state)) return { session, credentials: metadata };
     if (isTerminal(session.state)) {
       const suffix = session.terminalError ? `: ${session.terminalError}` : "";
-      throw mapError(new Error(`session entered terminal state: ${session.state}${suffix}`));
+      throw new SessionTerminatedError(`session entered terminal state: ${session.state}${suffix}`);
     }
     try {
       await session.waitReady(

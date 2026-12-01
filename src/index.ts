@@ -187,6 +187,8 @@ export {
   FileNotFoundError,
   FileTooLargeError,
   InvalidStateError,
+  InvalidArgumentError,
+  UnavailableError,
   CommandTimeoutError,
   UnauthorizedError,
   PermissionDeniedError,
