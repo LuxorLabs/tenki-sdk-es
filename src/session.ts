@@ -1430,6 +1430,7 @@ export class Session implements SessionHandle, AsyncDisposable {
     return connectSSH(this.gatewayAddress, this.id, this.#authToken, this.sshOptions);
   }
 
+  /** Pauses the sandbox. Its paused state is deleted, even for sticky sandboxes, at `pauseExpiresAt`; take a snapshot while it runs to keep it longer. */
   async pause(): Promise<void> {
     return this.pauseWithAsync(false);
   }

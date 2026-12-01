@@ -136,6 +136,15 @@ await session.close();
 `idleTimeoutMinutes` is deprecated and ignored: sandboxes do not auto-pause on
 idle. Use `maxDurationMs`, or `session.pause()` to pause explicitly.
 
+Without `maxDurationMs`, a session times out 30 minutes after creation;
+activity does not extend it. `maxDurationMs` at create, or
+`session.update({ sticky: false, maxDurationMs })`, is capped at 24 hours and
+returns `MAX_DURATION_CAPPED`. One `session.extend()` call adds at most 24
+hours; a longer request is truncated without a warning. `session.extend()` can
+be called repeatedly; total lifetime is not capped. At timeout, a used session
+is paused and kept for its pause retention; a never-used or tailnet-attached
+session is terminated.
+
 `pauseRetentionMs` sets how long a paused session is kept resumable. It must be
 at most the workspace's pause retention limit, which is also the default when
 unset; a larger value is rejected with `InvalidArgument`.
