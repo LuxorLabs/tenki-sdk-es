@@ -12,7 +12,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file tenki/cloud/workspace/v1beta1/variables.proto.
  */
 export const file_tenki_cloud_workspace_v1beta1_variables: GenFile = /*@__PURE__*/
-  fileDesc("Ci10ZW5raS9jbG91ZC93b3Jrc3BhY2UvdjFiZXRhMS92YXJpYWJsZXMucHJvdG8SHXRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExItIBCghWYXJpYWJsZRIKCgJpZBgBIAEoCRIUCgx3b3Jrc3BhY2VfaWQYAiABKAkSDAoEbmFtZRgDIAEoCRINCgV2YWx1ZRgEIAEoCRISCgpyZXBvc2l0b3J5GAUgASgJEhMKC2Rlc2NyaXB0aW9uGAYgASgJEi4KCmNyZWF0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wInMKFUNyZWF0ZVZhcmlhYmxlUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSDAoEbmFtZRgCIAEoCRINCgV2YWx1ZRgDIAEoCRISCgpyZXBvc2l0b3J5GAQgASgJEhMKC2Rlc2NyaXB0aW9uGAUgASgJIlMKFkNyZWF0ZVZhcmlhYmxlUmVzcG9uc2USOQoIdmFyaWFibGUYASABKAsyJy50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5WYXJpYWJsZSLpAQoVVXBkYXRlVmFyaWFibGVSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRITCgt2YXJpYWJsZV9pZBgCIAEoCRISCgV2YWx1ZRgDIAEoCUgAiAEBEhgKC2Rlc2NyaXB0aW9uGAQgASgJSAGIAQESSQoMYXZhaWxhYmlsaXR5GAUgASgOMjMudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuVmFyaWFibGVBdmFpbGFiaWxpdHkSEgoKcmVwb3NpdG9yeRgGIAEoCUIICgZfdmFsdWVCDgoMX2Rlc2NyaXB0aW9uIlMKFlVwZGF0ZVZhcmlhYmxlUmVzcG9uc2USOQoIdmFyaWFibGUYASABKAsyJy50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5WYXJpYWJsZSI/ChJHZXRWYXJpYWJsZVJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhMKC3ZhcmlhYmxlX2lkGAIgASgJIlAKE0dldFZhcmlhYmxlUmVzcG9uc2USOQoIdmFyaWFibGUYASABKAsyJy50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5WYXJpYWJsZSKkAgoUTGlzdFZhcmlhYmxlc1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhEKCXBhZ2Vfc2l6ZRgCIAEoDRIOCgZjdXJzb3IYAyABKAkSDgoGc2VhcmNoGAQgASgJEkEKB3NvcnRfYnkYBSABKA4yMC50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5WYXJpYWJsZVNvcnRGaWVsZBIRCglzb3J0X2Rlc2MYBiABKAgSDgoGb2Zmc2V0GAcgASgNEkkKDGF2YWlsYWJpbGl0eRgIIAEoDjIzLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLlZhcmlhYmxlQXZhaWxhYmlsaXR5EhIKCnJlcG9zaXRvcnkYCSABKAkifQoVTGlzdFZhcmlhYmxlc1Jlc3BvbnNlEjoKCXZhcmlhYmxlcxgBIAMoCzInLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLlZhcmlhYmxlEhMKC25leHRfY3Vyc29yGAIgASgJEhMKC3RvdGFsX2NvdW50GAMgASgNIkIKFURlbGV0ZVZhcmlhYmxlUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSEwoLdmFyaWFibGVfaWQYAiABKAkiUwoWRGVsZXRlVmFyaWFibGVSZXNwb25zZRI5Cgh2YXJpYWJsZRgBIAEoCzInLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLlZhcmlhYmxlKogBChRWYXJpYWJsZUF2YWlsYWJpbGl0eRIlCiFWQVJJQUJMRV9BVkFJTEFCSUxJVFlfVU5TUEVDSUZJRUQQABIjCh9WQVJJQUJMRV9BVkFJTEFCSUxJVFlfV09SS1NQQUNFEAESJAogVkFSSUFCTEVfQVZBSUxBQklMSVRZX1JFUE9TSVRPUlkQAip6ChFWYXJpYWJsZVNvcnRGaWVsZBIjCh9WQVJJQUJMRV9TT1JUX0ZJRUxEX1VOU1BFQ0lGSUVEEAASHAoYVkFSSUFCTEVfU09SVF9GSUVMRF9OQU1FEAESIgoeVkFSSUFCTEVfU09SVF9GSUVMRF9VUERBVEVEX0FUEAIyigUKGVdvcmtzcGFjZVZhcmlhYmxlc1NlcnZpY2USfQoOQ3JlYXRlVmFyaWFibGUSNC50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5DcmVhdGVWYXJpYWJsZVJlcXVlc3QaNS50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5DcmVhdGVWYXJpYWJsZVJlc3BvbnNlEn0KDlVwZGF0ZVZhcmlhYmxlEjQudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuVXBkYXRlVmFyaWFibGVSZXF1ZXN0GjUudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuVXBkYXRlVmFyaWFibGVSZXNwb25zZRJ0CgtHZXRWYXJpYWJsZRIxLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLkdldFZhcmlhYmxlUmVxdWVzdBoyLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLkdldFZhcmlhYmxlUmVzcG9uc2USegoNTGlzdFZhcmlhYmxlcxIzLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLkxpc3RWYXJpYWJsZXNSZXF1ZXN0GjQudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuTGlzdFZhcmlhYmxlc1Jlc3BvbnNlEn0KDkRlbGV0ZVZhcmlhYmxlEjQudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuRGVsZXRlVmFyaWFibGVSZXF1ZXN0GjUudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuRGVsZXRlVmFyaWFibGVSZXNwb25zZUKdAgohY29tLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExQg5WYXJpYWJsZXNQcm90b1ABWlFnby5sdXhvci5haS9zYW5kYm94L2ludGVybmFsL3Byb3RvL3RlbmtpL2Nsb3VkL3dvcmtzcGFjZS92MWJldGExO3dvcmtzcGFjZXYxYmV0YTGiAgNUQ1eqAh1UZW5raS5DbG91ZC5Xb3Jrc3BhY2UuVjFiZXRhMcoCHVRlbmtpXENsb3VkXFdvcmtzcGFjZVxWMWJldGEx4gIpVGVua2lcQ2xvdWRcV29ya3NwYWNlXFYxYmV0YTFcR1BCTWV0YWRhdGHqAiBUZW5raTo6Q2xvdWQ6OldvcmtzcGFjZTo6VjFiZXRhMWIGcHJvdG8z", [file_google_protobuf_timestamp]);
+  fileDesc("Ci10ZW5raS9jbG91ZC93b3Jrc3BhY2UvdjFiZXRhMS92YXJpYWJsZXMucHJvdG8SHXRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExItIBCghWYXJpYWJsZRIKCgJpZBgBIAEoCRIUCgx3b3Jrc3BhY2VfaWQYAiABKAkSDAoEbmFtZRgDIAEoCRINCgV2YWx1ZRgEIAEoCRISCgpyZXBvc2l0b3J5GAUgASgJEhMKC2Rlc2NyaXB0aW9uGAYgASgJEi4KCmNyZWF0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wInMKFUNyZWF0ZVZhcmlhYmxlUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSDAoEbmFtZRgCIAEoCRINCgV2YWx1ZRgDIAEoCRISCgpyZXBvc2l0b3J5GAQgASgJEhMKC2Rlc2NyaXB0aW9uGAUgASgJIlMKFkNyZWF0ZVZhcmlhYmxlUmVzcG9uc2USOQoIdmFyaWFibGUYASABKAsyJy50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5WYXJpYWJsZSLpAQoVVXBkYXRlVmFyaWFibGVSZXF1ZXN0EhQKDHdvcmtzcGFjZV9pZBgBIAEoCRITCgt2YXJpYWJsZV9pZBgCIAEoCRISCgV2YWx1ZRgDIAEoCUgAiAEBEhgKC2Rlc2NyaXB0aW9uGAQgASgJSAGIAQESSQoMYXZhaWxhYmlsaXR5GAUgASgOMjMudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuVmFyaWFibGVBdmFpbGFiaWxpdHkSEgoKcmVwb3NpdG9yeRgGIAEoCUIICgZfdmFsdWVCDgoMX2Rlc2NyaXB0aW9uIlMKFlVwZGF0ZVZhcmlhYmxlUmVzcG9uc2USOQoIdmFyaWFibGUYASABKAsyJy50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5WYXJpYWJsZSI/ChJHZXRWYXJpYWJsZVJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhMKC3ZhcmlhYmxlX2lkGAIgASgJIlAKE0dldFZhcmlhYmxlUmVzcG9uc2USOQoIdmFyaWFibGUYASABKAsyJy50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5WYXJpYWJsZSKkAgoUTGlzdFZhcmlhYmxlc1JlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhEKCXBhZ2Vfc2l6ZRgCIAEoDRIOCgZjdXJzb3IYAyABKAkSDgoGc2VhcmNoGAQgASgJEkEKB3NvcnRfYnkYBSABKA4yMC50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5WYXJpYWJsZVNvcnRGaWVsZBIRCglzb3J0X2Rlc2MYBiABKAgSDgoGb2Zmc2V0GAcgASgNEkkKDGF2YWlsYWJpbGl0eRgIIAEoDjIzLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLlZhcmlhYmxlQXZhaWxhYmlsaXR5EhIKCnJlcG9zaXRvcnkYCSABKAkifQoVTGlzdFZhcmlhYmxlc1Jlc3BvbnNlEjoKCXZhcmlhYmxlcxgBIAMoCzInLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLlZhcmlhYmxlEhMKC25leHRfY3Vyc29yGAIgASgJEhMKC3RvdGFsX2NvdW50GAMgASgNIkIKFURlbGV0ZVZhcmlhYmxlUmVxdWVzdBIUCgx3b3Jrc3BhY2VfaWQYASABKAkSEwoLdmFyaWFibGVfaWQYAiABKAkiUwoWRGVsZXRlVmFyaWFibGVSZXNwb25zZRI5Cgh2YXJpYWJsZRgBIAEoCzInLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLlZhcmlhYmxlIu0DCg5WYXJpYWJsZUltcG9ydBIKCgJpZBgBIAEoCRIUCgx3b3Jrc3BhY2VfaWQYAiABKAkSEgoKcmVwb3NpdG9yeRgDIAEoCRIOCgZicmFuY2gYBCABKAkSQQoFc3RhdGUYBSABKA4yMi50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5WYXJpYWJsZUltcG9ydFN0YXRlEi4KCmNyZWF0ZWRfYXQYBiABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCmV4cGlyZXNfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEhAKCGltcG9ydGVkGAggAygJEhMKC292ZXJ3cml0dGVuGAkgAygJEj8KB3NraXBwZWQYCiADKAsyLi50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5Ta2lwcGVkVmFyaWFibGUSFAoMZW52aXJvbm1lbnRzGAsgAygJEhwKFGVudmlyb25tZW50c191bmtub3duGAwgASgIEg8KB3J1bl91cmwYDSABKAkSGQoRYXdhaXRpbmdfYXBwcm92YWwYDiABKAgSEgoKcnVuX3N0YXR1cxgPIAEoCRIWCg5ydW5fY29uY2x1c2lvbhgQIAEoCSJxCg9Ta2lwcGVkVmFyaWFibGUSDAoEbmFtZRgBIAEoCRIOCgZyZWFzb24YAiABKAkSQAoEY29kZRgDIAEoDjIyLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLlNraXBwZWRWYXJpYWJsZUNvZGUiWQoaU3RhcnRWYXJpYWJsZUltcG9ydFJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhIKCnJlcG9zaXRvcnkYAiABKAkSEQoJb3ZlcndyaXRlGAMgASgIImUKG1N0YXJ0VmFyaWFibGVJbXBvcnRSZXNwb25zZRJGCg92YXJpYWJsZV9pbXBvcnQYASABKAsyLS50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5WYXJpYWJsZUltcG9ydCJDChhHZXRWYXJpYWJsZUltcG9ydFJlcXVlc3QSFAoMd29ya3NwYWNlX2lkGAEgASgJEhEKCWltcG9ydF9pZBgCIAEoCSJjChlHZXRWYXJpYWJsZUltcG9ydFJlc3BvbnNlEkYKD3ZhcmlhYmxlX2ltcG9ydBgBIAEoCzItLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLlZhcmlhYmxlSW1wb3J0KogBChRWYXJpYWJsZUF2YWlsYWJpbGl0eRIlCiFWQVJJQUJMRV9BVkFJTEFCSUxJVFlfVU5TUEVDSUZJRUQQABIjCh9WQVJJQUJMRV9BVkFJTEFCSUxJVFlfV09SS1NQQUNFEAESJAogVkFSSUFCTEVfQVZBSUxBQklMSVRZX1JFUE9TSVRPUlkQAip6ChFWYXJpYWJsZVNvcnRGaWVsZBIjCh9WQVJJQUJMRV9TT1JUX0ZJRUxEX1VOU1BFQ0lGSUVEEAASHAoYVkFSSUFCTEVfU09SVF9GSUVMRF9OQU1FEAESIgoeVkFSSUFCTEVfU09SVF9GSUVMRF9VUERBVEVEX0FUEAIqpwEKE1ZhcmlhYmxlSW1wb3J0U3RhdGUSJQohVkFSSUFCTEVfSU1QT1JUX1NUQVRFX1VOU1BFQ0lGSUVEEAASIQodVkFSSUFCTEVfSU1QT1JUX1NUQVRFX1BFTkRJTkcQARIjCh9WQVJJQUJMRV9JTVBPUlRfU1RBVEVfU1VDQ0VFREVEEAISIQodVkFSSUFCTEVfSU1QT1JUX1NUQVRFX0VYUElSRUQQAyq3AQoTU2tpcHBlZFZhcmlhYmxlQ29kZRIlCiFTS0lQUEVEX1ZBUklBQkxFX0NPREVfVU5TUEVDSUZJRUQQABIoCiRTS0lQUEVEX1ZBUklBQkxFX0NPREVfQUxSRUFEWV9FWElTVFMQARImCiJTS0lQUEVEX1ZBUklBQkxFX0NPREVfSU5WQUxJRF9OQU1FEAISJwojU0tJUFBFRF9WQVJJQUJMRV9DT0RFX0lOVkFMSURfVkFMVUUQAzKiBwoZV29ya3NwYWNlVmFyaWFibGVzU2VydmljZRJ9Cg5DcmVhdGVWYXJpYWJsZRI0LnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLkNyZWF0ZVZhcmlhYmxlUmVxdWVzdBo1LnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExLkNyZWF0ZVZhcmlhYmxlUmVzcG9uc2USfQoOVXBkYXRlVmFyaWFibGUSNC50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5VcGRhdGVWYXJpYWJsZVJlcXVlc3QaNS50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5VcGRhdGVWYXJpYWJsZVJlc3BvbnNlEnQKC0dldFZhcmlhYmxlEjEudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuR2V0VmFyaWFibGVSZXF1ZXN0GjIudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuR2V0VmFyaWFibGVSZXNwb25zZRJ6Cg1MaXN0VmFyaWFibGVzEjMudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuTGlzdFZhcmlhYmxlc1JlcXVlc3QaNC50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5MaXN0VmFyaWFibGVzUmVzcG9uc2USfQoORGVsZXRlVmFyaWFibGUSNC50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5EZWxldGVWYXJpYWJsZVJlcXVlc3QaNS50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5EZWxldGVWYXJpYWJsZVJlc3BvbnNlEowBChNTdGFydFZhcmlhYmxlSW1wb3J0EjkudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuU3RhcnRWYXJpYWJsZUltcG9ydFJlcXVlc3QaOi50ZW5raS5jbG91ZC53b3Jrc3BhY2UudjFiZXRhMS5TdGFydFZhcmlhYmxlSW1wb3J0UmVzcG9uc2UShgEKEUdldFZhcmlhYmxlSW1wb3J0EjcudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuR2V0VmFyaWFibGVJbXBvcnRSZXF1ZXN0GjgudGVua2kuY2xvdWQud29ya3NwYWNlLnYxYmV0YTEuR2V0VmFyaWFibGVJbXBvcnRSZXNwb25zZUKdAgohY29tLnRlbmtpLmNsb3VkLndvcmtzcGFjZS52MWJldGExQg5WYXJpYWJsZXNQcm90b1ABWlFnby5sdXhvci5haS9zYW5kYm94L2ludGVybmFsL3Byb3RvL3RlbmtpL2Nsb3VkL3dvcmtzcGFjZS92MWJldGExO3dvcmtzcGFjZXYxYmV0YTGiAgNUQ1eqAh1UZW5raS5DbG91ZC5Xb3Jrc3BhY2UuVjFiZXRhMcoCHVRlbmtpXENsb3VkXFdvcmtzcGFjZVxWMWJldGEx4gIpVGVua2lcQ2xvdWRcV29ya3NwYWNlXFYxYmV0YTFcR1BCTWV0YWRhdGHqAiBUZW5raTo6Q2xvdWQ6OldvcmtzcGFjZTo6VjFiZXRhMWIGcHJvdG8z", [file_google_protobuf_timestamp]);
 
 /**
  * A plain-text configuration value for CI jobs and sandboxes. Unlike a secret, its value can be read back.
@@ -383,6 +383,232 @@ export const DeleteVariableResponseSchema: GenMessage<DeleteVariableResponse> = 
   messageDesc(file_tenki_cloud_workspace_v1beta1_variables, 10);
 
 /**
+ * Copies the Actions variables a GitHub repository's workflows can read into repository variables of that repository.
+ *
+ * @generated from message tenki.cloud.workspace.v1beta1.VariableImport
+ */
+export type VariableImport = Message<"tenki.cloud.workspace.v1beta1.VariableImport"> & {
+  /**
+   * @generated from field: string id = 1;
+   */
+  id: string;
+
+  /**
+   * @generated from field: string workspace_id = 2;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string repository = 3;
+   */
+  repository: string;
+
+  /**
+   * Temporary branch that holds the import workflow.
+   *
+   * @generated from field: string branch = 4;
+   */
+  branch: string;
+
+  /**
+   * @generated from field: tenki.cloud.workspace.v1beta1.VariableImportState state = 5;
+   */
+  state: VariableImportState;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp created_at = 6;
+   */
+  createdAt?: Timestamp;
+
+  /**
+   * @generated from field: google.protobuf.Timestamp expires_at = 7;
+   */
+  expiresAt?: Timestamp;
+
+  /**
+   * @generated from field: repeated string imported = 8;
+   */
+  imported: string[];
+
+  /**
+   * Existing repository variables given GitHub's value; their descriptions stay.
+   *
+   * @generated from field: repeated string overwritten = 9;
+   */
+  overwritten: string[];
+
+  /**
+   * @generated from field: repeated tenki.cloud.workspace.v1beta1.SkippedVariable skipped = 10;
+   */
+  skipped: SkippedVariable[];
+
+  /**
+   * The repository's environments; their variables are not imported.
+   *
+   * @generated from field: repeated string environments = 11;
+   */
+  environments: string[];
+
+  /**
+   * GitHub could not list the repository's environments, so environments is empty even if it has some.
+   *
+   * @generated from field: bool environments_unknown = 12;
+   */
+  environmentsUnknown: boolean;
+
+  /**
+   * The import workflow's run on GitHub, once the run exists.
+   *
+   * @generated from field: string run_url = 13;
+   */
+  runUrl: string;
+
+  /**
+   * GitHub holds the run until someone with write access approves it in the browser.
+   *
+   * @generated from field: bool awaiting_approval = 14;
+   */
+  awaitingApproval: boolean;
+
+  /**
+   * GitHub's status of the run, such as queued, in_progress, or completed.
+   *
+   * @generated from field: string run_status = 15;
+   */
+  runStatus: string;
+
+  /**
+   * GitHub's conclusion of a completed run, such as success or failure.
+   *
+   * @generated from field: string run_conclusion = 16;
+   */
+  runConclusion: string;
+};
+
+/**
+ * Describes the message tenki.cloud.workspace.v1beta1.VariableImport.
+ * Use `create(VariableImportSchema)` to create a new message.
+ */
+export const VariableImportSchema: GenMessage<VariableImport> = /*@__PURE__*/
+  messageDesc(file_tenki_cloud_workspace_v1beta1_variables, 11);
+
+/**
+ * @generated from message tenki.cloud.workspace.v1beta1.SkippedVariable
+ */
+export type SkippedVariable = Message<"tenki.cloud.workspace.v1beta1.SkippedVariable"> & {
+  /**
+   * @generated from field: string name = 1;
+   */
+  name: string;
+
+  /**
+   * For people to read; clients act on code.
+   *
+   * @generated from field: string reason = 2;
+   */
+  reason: string;
+
+  /**
+   * @generated from field: tenki.cloud.workspace.v1beta1.SkippedVariableCode code = 3;
+   */
+  code: SkippedVariableCode;
+};
+
+/**
+ * Describes the message tenki.cloud.workspace.v1beta1.SkippedVariable.
+ * Use `create(SkippedVariableSchema)` to create a new message.
+ */
+export const SkippedVariableSchema: GenMessage<SkippedVariable> = /*@__PURE__*/
+  messageDesc(file_tenki_cloud_workspace_v1beta1_variables, 12);
+
+/**
+ * @generated from message tenki.cloud.workspace.v1beta1.StartVariableImportRequest
+ */
+export type StartVariableImportRequest = Message<"tenki.cloud.workspace.v1beta1.StartVariableImportRequest"> & {
+  /**
+   * @generated from field: string workspace_id = 1;
+   */
+  workspaceId: string;
+
+  /**
+   * Full name (owner/name) of a GitHub repository the Luxor GitHub App is installed on.
+   *
+   * @generated from field: string repository = 2;
+   */
+  repository: string;
+
+  /**
+   * Replaces the values of repository variables that already exist instead of skipping them.
+   *
+   * @generated from field: bool overwrite = 3;
+   */
+  overwrite: boolean;
+};
+
+/**
+ * Describes the message tenki.cloud.workspace.v1beta1.StartVariableImportRequest.
+ * Use `create(StartVariableImportRequestSchema)` to create a new message.
+ */
+export const StartVariableImportRequestSchema: GenMessage<StartVariableImportRequest> = /*@__PURE__*/
+  messageDesc(file_tenki_cloud_workspace_v1beta1_variables, 13);
+
+/**
+ * @generated from message tenki.cloud.workspace.v1beta1.StartVariableImportResponse
+ */
+export type StartVariableImportResponse = Message<"tenki.cloud.workspace.v1beta1.StartVariableImportResponse"> & {
+  /**
+   * @generated from field: tenki.cloud.workspace.v1beta1.VariableImport variable_import = 1;
+   */
+  variableImport?: VariableImport;
+};
+
+/**
+ * Describes the message tenki.cloud.workspace.v1beta1.StartVariableImportResponse.
+ * Use `create(StartVariableImportResponseSchema)` to create a new message.
+ */
+export const StartVariableImportResponseSchema: GenMessage<StartVariableImportResponse> = /*@__PURE__*/
+  messageDesc(file_tenki_cloud_workspace_v1beta1_variables, 14);
+
+/**
+ * @generated from message tenki.cloud.workspace.v1beta1.GetVariableImportRequest
+ */
+export type GetVariableImportRequest = Message<"tenki.cloud.workspace.v1beta1.GetVariableImportRequest"> & {
+  /**
+   * @generated from field: string workspace_id = 1;
+   */
+  workspaceId: string;
+
+  /**
+   * @generated from field: string import_id = 2;
+   */
+  importId: string;
+};
+
+/**
+ * Describes the message tenki.cloud.workspace.v1beta1.GetVariableImportRequest.
+ * Use `create(GetVariableImportRequestSchema)` to create a new message.
+ */
+export const GetVariableImportRequestSchema: GenMessage<GetVariableImportRequest> = /*@__PURE__*/
+  messageDesc(file_tenki_cloud_workspace_v1beta1_variables, 15);
+
+/**
+ * @generated from message tenki.cloud.workspace.v1beta1.GetVariableImportResponse
+ */
+export type GetVariableImportResponse = Message<"tenki.cloud.workspace.v1beta1.GetVariableImportResponse"> & {
+  /**
+   * @generated from field: tenki.cloud.workspace.v1beta1.VariableImport variable_import = 1;
+   */
+  variableImport?: VariableImport;
+};
+
+/**
+ * Describes the message tenki.cloud.workspace.v1beta1.GetVariableImportResponse.
+ * Use `create(GetVariableImportResponseSchema)` to create a new message.
+ */
+export const GetVariableImportResponseSchema: GenMessage<GetVariableImportResponse> = /*@__PURE__*/
+  messageDesc(file_tenki_cloud_workspace_v1beta1_variables, 16);
+
+/**
  * Where a variable applies.
  *
  * @generated from enum tenki.cloud.workspace.v1beta1.VariableAvailability
@@ -443,6 +669,74 @@ export const VariableSortFieldSchema: GenEnum<VariableSortField> = /*@__PURE__*/
   enumDesc(file_tenki_cloud_workspace_v1beta1_variables, 1);
 
 /**
+ * @generated from enum tenki.cloud.workspace.v1beta1.VariableImportState
+ */
+export enum VariableImportState {
+  /**
+   * @generated from enum value: VARIABLE_IMPORT_STATE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * Waiting for the import workflow to report.
+   *
+   * @generated from enum value: VARIABLE_IMPORT_STATE_PENDING = 1;
+   */
+  PENDING = 1,
+
+  /**
+   * @generated from enum value: VARIABLE_IMPORT_STATE_SUCCEEDED = 2;
+   */
+  SUCCEEDED = 2,
+
+  /**
+   * The workflow did not report before the import expired.
+   *
+   * @generated from enum value: VARIABLE_IMPORT_STATE_EXPIRED = 3;
+   */
+  EXPIRED = 3,
+}
+
+/**
+ * Describes the enum tenki.cloud.workspace.v1beta1.VariableImportState.
+ */
+export const VariableImportStateSchema: GenEnum<VariableImportState> = /*@__PURE__*/
+  enumDesc(file_tenki_cloud_workspace_v1beta1_variables, 2);
+
+/**
+ * @generated from enum tenki.cloud.workspace.v1beta1.SkippedVariableCode
+ */
+export enum SkippedVariableCode {
+  /**
+   * @generated from enum value: SKIPPED_VARIABLE_CODE_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The repository already has a variable of this name in Luxor.
+   *
+   * @generated from enum value: SKIPPED_VARIABLE_CODE_ALREADY_EXISTS = 1;
+   */
+  ALREADY_EXISTS = 1,
+
+  /**
+   * @generated from enum value: SKIPPED_VARIABLE_CODE_INVALID_NAME = 2;
+   */
+  INVALID_NAME = 2,
+
+  /**
+   * @generated from enum value: SKIPPED_VARIABLE_CODE_INVALID_VALUE = 3;
+   */
+  INVALID_VALUE = 3,
+}
+
+/**
+ * Describes the enum tenki.cloud.workspace.v1beta1.SkippedVariableCode.
+ */
+export const SkippedVariableCodeSchema: GenEnum<SkippedVariableCode> = /*@__PURE__*/
+  enumDesc(file_tenki_cloud_workspace_v1beta1_variables, 3);
+
+/**
  * Every RPC needs workspace edit permission; an API key needs Secrets access.
  *
  * @generated from service tenki.cloud.workspace.v1beta1.WorkspaceVariablesService
@@ -487,6 +781,22 @@ export const WorkspaceVariablesService: GenService<{
     methodKind: "unary";
     input: typeof DeleteVariableRequestSchema;
     output: typeof DeleteVariableResponseSchema;
+  },
+  /**
+   * @generated from rpc tenki.cloud.workspace.v1beta1.WorkspaceVariablesService.StartVariableImport
+   */
+  startVariableImport: {
+    methodKind: "unary";
+    input: typeof StartVariableImportRequestSchema;
+    output: typeof StartVariableImportResponseSchema;
+  },
+  /**
+   * @generated from rpc tenki.cloud.workspace.v1beta1.WorkspaceVariablesService.GetVariableImport
+   */
+  getVariableImport: {
+    methodKind: "unary";
+    input: typeof GetVariableImportRequestSchema;
+    output: typeof GetVariableImportResponseSchema;
   },
 }> = /*@__PURE__*/
   serviceDesc(file_tenki_cloud_workspace_v1beta1_variables, 0);
