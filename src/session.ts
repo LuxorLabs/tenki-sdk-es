@@ -19,7 +19,6 @@ import {
   DataPlaneNotReadyError,
   dataPlaneNotReadyError,
   ensureFullWrite,
-  FileNotFoundError,
   FileTooLargeError,
   ForkFailedError,
   InvalidArgumentError,
@@ -38,6 +37,7 @@ import {
   UnavailableError,
 } from "./errors.js";
 import {
+  chunkedSource,
   list as listFs,
   mkdir as mkdirFs,
   parallelReadSizeOk,
@@ -45,6 +45,7 @@ import {
   readFileStream,
   remove as removeFs,
   stat as statFs,
+  writeFileParallel,
   writeFileStream,
   type FileInfo,
   type ListOptions as FsListOptions,
@@ -267,17 +268,18 @@ export function egressHttpRuleToProto(rule: EgressHttpRule): SessionEgressHttpRu
 const WAIT_POLL_ATTEMPT_TIMEOUT_MS = 10_000;
 // The data plane refuses unary ReadFile/WriteFile above this, so larger content goes over the stream RPCs.
 const MAX_UNARY_FILE_BYTES = 32 * 1024 * 1024;
-const WRITE_STREAM_CHUNK_BYTES = 1024 * 1024;
 
-// Keeps an existing file's permission bits, which unary WriteFile preserves but WriteFileStream's
-// temp-and-rename replaces with the requested mode.
-async function overwriteMode(session: Session, path: string): Promise<number> {
+// largeWriteTarget returns the mode a large write keeps, an existing file's permission bits as unary WriteFile does,
+// and whether the server accepts parallel write parts.
+export async function largeWriteTarget(session: Session, path: string): Promise<{ mode: number; parallel: boolean }> {
   try {
-    const info = await statFs(session, path);
-    return info.isDir ? 0o644 : info.mode & 0o777;
+    const request = create(StatRequestSchema, { sessionId: session.id, path });
+    const dataPlane = await session.requireDataPlane();
+    const stat = (await dataPlane.stat(create(SandboxSessionDataPlaneServiceStatRequestSchema, { request }))).response;
+    const mode = !stat?.exists || stat.isDir ? 0o644 : stat.mode & 0o777;
+    return { mode, parallel: stat?.supportsParallelFileWrites ?? false };
   } catch (err) {
-    if (err instanceof FileNotFoundError) return 0o644;
-    throw err;
+    throw mapError(err);
   }
 }
 
@@ -338,6 +340,8 @@ export class Session implements SessionHandle, AsyncDisposable {
   private dataPlaneCredential?: DataPlaneCredentialManager;
   private dataPlaneClient?: Client<typeof SandboxSessionDataPlaneService>;
   private dataPlaneLaneClients: Client<typeof SandboxSessionDataPlaneService>[] = [];
+  // Set once this sandbox has refused a parallel write, so later large writes go straight to one stream.
+  private parallelWritesUnavailable = false;
   private dataPlaneVerifiedClient?: Client<typeof SandboxSessionDataPlaneService>;
   private dataPlaneEndpointFromHint = false;
   private readonly dataPlaneEndpointHints = new DataPlaneEndpointHints();
@@ -855,18 +859,14 @@ export class Session implements SessionHandle, AsyncDisposable {
   async writeFile(path: string, data: Uint8Array | string): Promise<void> {
     const content = typeof data === "string" ? new TextEncoder().encode(data) : data;
     if (content.byteLength > MAX_UNARY_FILE_BYTES) {
-      let offset = 0;
-      const source = new ReadableStream<Uint8Array>({
-        pull(controller) {
-          if (offset >= content.byteLength) {
-            controller.close();
-            return;
-          }
-          controller.enqueue(content.subarray(offset, offset + WRITE_STREAM_CHUNK_BYTES));
-          offset += WRITE_STREAM_CHUNK_BYTES;
-        },
-      });
-      return writeFileStream(this, path, source, { mode: await overwriteMode(this, path) });
+      const { mode, parallel } = await largeWriteTarget(this, path);
+      // Only a server that advertises parts may get them: an older one writes each part as the whole file.
+      if (parallel && !this.parallelWritesUnavailable) {
+        const outcome = await writeFileParallel(this, path, content, mode);
+        if (outcome === "written") return;
+        if (outcome === "unsupported") this.parallelWritesUnavailable = true;
+      }
+      return writeFileStream(this, path, chunkedSource(content), { mode });
     }
     try {
       const request = create(WriteFileRequestSchema, {

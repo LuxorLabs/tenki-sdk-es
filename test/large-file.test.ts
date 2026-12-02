@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { DATA_PLANE_SESSION_OPTIONS } from "../src/http2-drain.js";
 import type { WriteFileStreamRequest } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
-import { Session } from "../src/session.js";
+import { largeWriteTarget, Session } from "../src/session.js";
 
 const UNARY_CAP = 32 * 1024 * 1024;
 
@@ -269,5 +269,265 @@ describe("files above the unary cap", () => {
 describe("data-plane HTTP/2 session options", () => {
   it("raises the per-stream receive window above Node's 64 KiB default", () => {
     expect(DATA_PLANE_SESSION_OPTIONS).toMatchObject({ settings: { initialWindowSize: 16 * 1024 * 1024 } });
+  });
+});
+
+interface StartFrame {
+  path: string;
+  mode: number;
+  truncate: boolean;
+  uploadId: string;
+  offset: bigint;
+  totalSize: bigint;
+}
+
+// A write-stream server that records each stream's start frame and bytes and keeps the file they produce. Parallel
+// parts are answered the way the sandbox does: the upload id echoed, and committed on the part that brings the upload
+// to its full size. With echoUploadId false it writes each part as the whole file, as servers before parallel writes did;
+// commits "never" or "every" misreports which part committed the upload.
+function writeServer(
+  options: {
+    echoUploadId?: boolean;
+    refuse?: Error;
+    failWholeFile?: boolean;
+    initial?: Uint8Array;
+    commits?: "never" | "every";
+  } = {},
+) {
+  const streams: { start: StartFrame; data: Uint8Array }[] = [];
+  let received = 0n;
+  let file = options.initial ?? new Uint8Array();
+  let upload: Uint8Array | undefined;
+  const writeFileStream = vi.fn(async (requests: AsyncIterable<{ frame?: WriteFileStreamRequest }>) => {
+    let start: StartFrame | undefined;
+    const chunks: Uint8Array[] = [];
+    for await (const request of requests) {
+      const payload = request.frame?.payload;
+      if (payload?.case === "start") start = payload.value as unknown as StartFrame;
+      if (payload?.case === "data") chunks.push(payload.value);
+    }
+    if (options.refuse && start?.uploadId) throw options.refuse;
+    if (options.failWholeFile && !start?.uploadId) throw new ConnectError("connection reset by peer", Code.Unavailable);
+    const data = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
+    let at = 0;
+    for (const c of chunks) {
+      data.set(c, at);
+      at += c.byteLength;
+    }
+    streams.push({ start: start!, data });
+    const parallel = Boolean(start?.uploadId) && options.echoUploadId !== false;
+    if (!parallel) file = data;
+    if (parallel) {
+      upload ??= new Uint8Array(Number(start!.totalSize));
+      upload.set(data, Number(start!.offset));
+      received += BigInt(data.byteLength);
+    }
+    const assembled = parallel && received === start!.totalSize;
+    if (assembled && !options.commits) file = upload!;
+    const committed = options.commits ? parallel && options.commits === "every" : assembled;
+    return {
+      response: {
+        bytesWritten: BigInt(data.byteLength),
+        uploadId: parallel ? start!.uploadId : "",
+        committed,
+      },
+    };
+  });
+  return { writeFileStream, streams, file: () => file };
+}
+
+function laneSession(
+  lanes: number,
+  server: ReturnType<typeof writeServer>,
+  existingMode = 0,
+  supportsParallelFileWrites = true,
+): Session {
+  const dataPlane = {
+    writeFileStream: server.writeFileStream,
+    stat: vi.fn(async () => ({
+      response: { exists: existingMode !== 0, mode: existingMode, isDir: false, supportsParallelFileWrites },
+    })),
+  };
+  return fakeSession(
+    dataPlane,
+    Array.from({ length: lanes - 1 }, () => dataPlane),
+  );
+}
+
+describe("largeWriteTarget", () => {
+  it.each([
+    {
+      name: "When_the_stat_fails_then_should_return_error",
+      stat: () => Promise.reject(new ConnectError("connection reset by peer", Code.Unavailable)),
+      want: undefined,
+    },
+    {
+      name: "When_the_file_is_missing_then_should_use_0644_and_the_advertised_support",
+      stat: async () => ({ response: { exists: false, supportsParallelFileWrites: true } }),
+      want: { mode: 0o644, parallel: true },
+    },
+    {
+      name: "When_the_path_is_a_directory_then_should_use_0644",
+      stat: async () => ({ response: { exists: true, isDir: true, mode: 0o755, supportsParallelFileWrites: true } }),
+      want: { mode: 0o644, parallel: true },
+    },
+    {
+      name: "When_the_file_exists_then_should_keep_its_permission_bits",
+      // Go's os.ModeSetuid bit as the guest reports it.
+      stat: async () => ({ response: { exists: true, mode: (1 << 23) | 0o750, supportsParallelFileWrites: true } }),
+      want: { mode: 0o750, parallel: true },
+    },
+    {
+      name: "When_the_server_predates_parallel_writes_then_should_report_no_support",
+      stat: async () => ({ response: { exists: true, mode: 0o600 } }),
+      want: { mode: 0o600, parallel: false },
+    },
+  ])("$name", async ({ stat, want }) => {
+    const target = largeWriteTarget(fakeSession({ stat }), "/home/tenki/big");
+
+    if (want) await expect(target).resolves.toEqual(want);
+    else await expect(target).rejects.toThrow(/connection reset by peer/);
+  });
+});
+
+describe("parallel writes above the unary cap", () => {
+  const previous = new TextEncoder().encode("previous content");
+  it.each([
+    {
+      name: "writes parts when the server advertises parallel writes",
+      advertised: true,
+      server: {},
+      wantError: undefined,
+      wantParts: 5,
+      wantFile: "written",
+    },
+    {
+      name: "writes one stream without sending parts when the server predates parallel writes",
+      advertised: false,
+      server: { echoUploadId: false },
+      wantError: undefined,
+      wantParts: 0,
+      wantFile: "written",
+    },
+    {
+      name: "keeps the previous content when the single stream fails on a server that predates parallel writes",
+      advertised: false,
+      server: { echoUploadId: false, failWholeFile: true },
+      wantError: /connection reset by peer/,
+      wantParts: 0,
+      wantFile: "previous",
+    },
+    {
+      name: "rewrites the whole file in one stream when no part commits the upload",
+      advertised: true,
+      server: { commits: "never" as const },
+      wantError: undefined,
+      wantParts: 5,
+      wantFile: "written",
+    },
+    {
+      name: "fails when several parts report a commit",
+      advertised: true,
+      server: { commits: "every" as const },
+      wantError: /did not commit the parallel write exactly once/,
+      wantParts: 5,
+      wantFile: "previous",
+    },
+  ])("$name", async ({ advertised, server: options, wantError, wantParts, wantFile }) => {
+    const content = patterned(UNARY_CAP + 3 * 1024 * 1024);
+    const server = writeServer({ ...options, initial: previous });
+    const write = Session.prototype.writeFile.call(
+      laneSession(8, server, 0o644, advertised),
+      "/home/tenki/big",
+      content,
+    );
+
+    if (wantError) await expect(write).rejects.toThrow(wantError);
+    else await write;
+
+    expect(server.streams.filter((s) => s.start.uploadId)).toHaveLength(wantParts);
+    expect(sameBytes(server.file(), wantFile === "written" ? content : previous)).toBe(true);
+  });
+
+  it("writes disjoint parts of one upload over several connections", async () => {
+    const content = patterned(UNARY_CAP + 3 * 1024 * 1024);
+    const server = writeServer();
+
+    await Session.prototype.writeFile.call(laneSession(8, server), "/home/tenki/big", content);
+
+    expect(server.streams).toHaveLength(5); // 35 MiB in parts of at least 8 MiB
+    const uploadIds = new Set(server.streams.map((s) => s.start.uploadId));
+    expect(uploadIds.size).toBe(1);
+    const assembled = new Uint8Array(content.byteLength);
+    for (const stream of server.streams) {
+      expect(stream.start.totalSize).toBe(BigInt(content.byteLength));
+      assembled.set(stream.data, Number(stream.start.offset));
+    }
+    expect(sameBytes(assembled, content)).toBe(true);
+  });
+
+  it("rewrites the whole file in one stream when the server ignores the upload fields", async () => {
+    const content = patterned(UNARY_CAP + 3 * 1024 * 1024);
+    const server = writeServer({ echoUploadId: false });
+    const session = laneSession(8, server);
+
+    await Session.prototype.writeFile.call(session, "/home/tenki/big", content);
+
+    const last = server.streams.at(-1)!;
+    expect(last.start.uploadId).toBe("");
+    expect(last.start.truncate).toBe(true);
+    expect(sameBytes(last.data, content)).toBe(true);
+
+    server.streams.length = 0;
+    await Session.prototype.writeFile.call(session, "/home/tenki/big", content);
+    expect(server.streams).toHaveLength(1); // later writes skip the parallel attempt
+  });
+
+  it("falls back to one stream when the sandbox's guest cannot assemble parts", async () => {
+    const content = patterned(UNARY_CAP + 3 * 1024 * 1024);
+    const refusal = new ConnectError(
+      "this sandbox's guest agent does not support parallel file writes; create the sandbox again from a current image",
+      Code.FailedPrecondition,
+    );
+    const server = writeServer({ refuse: refusal });
+
+    await Session.prototype.writeFile.call(laneSession(8, server), "/home/tenki/big", content);
+
+    expect(server.streams).toHaveLength(1);
+    expect(sameBytes(server.streams[0]!.data, content)).toBe(true);
+  });
+
+  describe.each([
+    { path: "parallel parts", options: {} },
+    { path: "the single-stream fallback", options: { echoUploadId: false } },
+  ])("on $path", ({ options }) => {
+    it.each([
+      { name: "a new file", existing: 0, want: 0o644 },
+      { name: "an existing 0600 file", existing: 0o600, want: 0o600 },
+      // Go's os.ModeSetuid bit as the guest reports it.
+      { name: "an existing setuid file", existing: (1 << 23) | 0o750, want: 0o750 },
+    ])("keeps the permission bits of $name", async ({ existing, want }) => {
+      const server = writeServer(options);
+
+      await Session.prototype.writeFile.call(
+        laneSession(8, server, existing),
+        "/home/tenki/big",
+        patterned(UNARY_CAP + 1),
+      );
+
+      expect(server.streams.length).toBeGreaterThan(0);
+      expect(new Set(server.streams.map((s) => s.start.mode))).toEqual(new Set([want]));
+    });
+  });
+
+  it("rewrites the whole file in one stream when a part fails", async () => {
+    const content = patterned(UNARY_CAP + 3 * 1024 * 1024);
+    const server = writeServer({ refuse: new ConnectError("connection reset by peer", Code.Unavailable) });
+
+    await Session.prototype.writeFile.call(laneSession(8, server), "/home/tenki/big", content);
+
+    expect(server.streams).toHaveLength(1);
+    expect(server.streams[0]!.start.uploadId).toBe("");
+    expect(sameBytes(server.file(), content)).toBe(true);
   });
 });
