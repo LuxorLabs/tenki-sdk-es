@@ -1,6 +1,6 @@
 {
   "name": "@tenkicloud/sandbox",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "TypeScript SDK for Luxor Sandbox: cloud sandboxes (microVMs) for AI agents on Luxor Agent Cloud",
   "keywords": [
     "luxor",
@@ -49,7 +49,7 @@
     "@bufbuild/protobuf": "2.12.1",
     "@connectrpc/connect": "2.1.2",
     "@connectrpc/connect-node": "2.1.2",
-    "ws": "8.21.3"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@types/node": "24.19.2",
