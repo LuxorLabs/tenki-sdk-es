@@ -14,8 +14,44 @@ function tooLarge(operation: "ReadFile" | "WriteFile", size: number): ConnectErr
   );
 }
 
-function fakeSession(dataPlane: unknown): Session {
-  return { id: "session-1", requireDataPlane: async () => dataPlane } as unknown as Session;
+function fakeSession(dataPlane: unknown, lanes: unknown[] = []): Session {
+  return {
+    id: "session-1",
+    requireDataPlane: async () => dataPlane,
+    requireDataPlaneLanes: async (count: number) => [dataPlane, ...lanes].slice(0, count),
+  } as unknown as Session;
+}
+
+interface RangeRequest {
+  request?: { offset: bigint; length: bigint };
+}
+
+// Serves byte ranges of content the way the guest does: 1 MiB frames, each carrying the file's size.
+function rangeServer(content: Uint8Array, reportedSize = content.byteLength) {
+  return vi.fn(async function* (req: RangeRequest) {
+    const offset = Number(req.request?.offset ?? 0n);
+    const length = Number(req.request?.length ?? 0n);
+    const end = length > 0 ? Math.min(content.byteLength, offset + length) : content.byteLength;
+    for (let at = offset; at < end; at += 1024 * 1024) {
+      yield {
+        response: {
+          data: content.subarray(at, Math.min(end, at + 1024 * 1024)),
+          eof: false,
+          totalSize: BigInt(reportedSize),
+        },
+      };
+    }
+    yield { response: { data: new Uint8Array(), eof: true, totalSize: BigInt(reportedSize) } };
+  });
+}
+
+// Stats the file the way the guest does; a replaced file gets a new mtime on every stat.
+function statServer(size: number, replaced = false) {
+  let stats = 0;
+  return vi.fn(async () => {
+    stats++;
+    return { response: { exists: true, size: BigInt(size), modifiedUnixNs: BigInt(replaced ? stats : 1) } };
+  });
 }
 
 function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
@@ -84,24 +120,102 @@ describe("files above the unary cap", () => {
     expect(startMode).toBe(want);
   });
 
-  it("reads over ReadFileStream when the unary read is refused as too large", async () => {
+  it("reads byte ranges over several connections when the unary read is refused as too large", async () => {
     const content = patterned(UNARY_CAP + 3 * 1024 * 1024);
+    const lanes = Array.from({ length: 7 }, () => ({ readFileStream: rangeServer(content) }));
     const dataPlane = {
       readFile: vi.fn(async () => {
         throw tooLarge("ReadFile", content.byteLength);
       }),
-      readFileStream: vi.fn(async function* () {
-        for (let offset = 0; offset < content.byteLength; offset += 1024 * 1024) {
-          yield { response: { data: content.subarray(offset, offset + 1024 * 1024), eof: false } };
-        }
-        yield { response: { data: new Uint8Array(), eof: true } };
-      }),
+      readFileStream: rangeServer(content),
+      stat: statServer(content.byteLength),
     };
 
-    const got = await Session.prototype.readFile.call(fakeSession(dataPlane), "/home/tenki/big");
+    const got = await Session.prototype.readFile.call(fakeSession(dataPlane, lanes), "/home/tenki/big");
 
-    expect(dataPlane.readFileStream).toHaveBeenCalledTimes(1);
     expect(sameBytes(got, content)).toBe(true);
+    const calls = [dataPlane, ...lanes].map((lane) => lane.readFileStream.mock.calls.length);
+    expect(calls.reduce((a, b) => a + b, 0)).toBe(5); // 35 MiB in 8 MiB minimum parts
+    expect(calls.filter((n) => n > 1)).toHaveLength(0);
+  });
+
+  it("falls back to one stream when the file size changes during a parallel read", async () => {
+    const content = patterned(UNARY_CAP + 3 * 1024 * 1024);
+    const stale = rangeServer(content, content.byteLength + 1);
+    const lanes = Array.from({ length: 7 }, () => ({ readFileStream: stale }));
+    const dataPlane = {
+      readFile: vi.fn(async () => {
+        throw tooLarge("ReadFile", content.byteLength);
+      }),
+      readFileStream: vi.fn((req: RangeRequest) => (req.request?.length ? stale(req) : rangeServer(content)(req))),
+      stat: statServer(content.byteLength),
+    };
+
+    const got = await Session.prototype.readFile.call(fakeSession(dataPlane, lanes), "/home/tenki/big");
+
+    expect(sameBytes(got, content)).toBe(true);
+    expect(dataPlane.readFileStream.mock.calls.at(-1)?.[0]).toMatchObject({ request: { offset: 0n, length: 0n } });
+  });
+
+  it("falls back to one stream when a range fails", async () => {
+    const content = patterned(UNARY_CAP + 3 * 1024 * 1024);
+    const failing = vi.fn(async function* () {
+      yield* [];
+      throw new ConnectError("connection reset by peer", Code.Unavailable);
+    });
+    const lanes = Array.from({ length: 7 }, () => ({ readFileStream: failing }));
+    const dataPlane = {
+      readFile: vi.fn(async () => {
+        throw tooLarge("ReadFile", content.byteLength);
+      }),
+      readFileStream: rangeServer(content),
+      stat: statServer(content.byteLength),
+    };
+
+    const got = await Session.prototype.readFile.call(fakeSession(dataPlane, lanes), "/home/tenki/big");
+
+    expect(sameBytes(got, content)).toBe(true);
+    expect(failing).toHaveBeenCalled();
+    expect(dataPlane.readFileStream.mock.calls.at(-1)?.[0]).toMatchObject({ request: { offset: 0n, length: 0n } });
+  });
+
+  it("falls back to one stream when the file is replaced during a parallel read", async () => {
+    const content = patterned(UNARY_CAP + 3 * 1024 * 1024);
+    const lanes = Array.from({ length: 7 }, () => ({ readFileStream: rangeServer(content) }));
+    const dataPlane = {
+      readFile: vi.fn(async () => {
+        throw tooLarge("ReadFile", content.byteLength);
+      }),
+      readFileStream: rangeServer(content),
+      stat: statServer(content.byteLength, true),
+    };
+
+    const got = await Session.prototype.readFile.call(fakeSession(dataPlane, lanes), "/home/tenki/big");
+
+    expect(sameBytes(got, content)).toBe(true);
+    expect(lanes.some((lane) => lane.readFileStream.mock.calls.length > 0)).toBe(true);
+    expect(dataPlane.readFileStream.mock.calls.at(-1)?.[0]).toMatchObject({ request: { offset: 0n, length: 0n } });
+  });
+
+  it("returns the stream error when the single-stream fallback also fails", async () => {
+    const content = patterned(UNARY_CAP + 3 * 1024 * 1024);
+    const denied = vi.fn(async function* () {
+      yield* [];
+      throw new ConnectError("permission denied", Code.PermissionDenied);
+    });
+    const lanes = Array.from({ length: 7 }, () => ({ readFileStream: denied }));
+    const dataPlane = {
+      readFile: vi.fn(async () => {
+        throw tooLarge("ReadFile", content.byteLength);
+      }),
+      readFileStream: denied,
+      stat: statServer(content.byteLength),
+    };
+
+    await expect(Session.prototype.readFile.call(fakeSession(dataPlane, lanes), "/home/tenki/big")).rejects.toThrow(
+      /permission denied/,
+    );
+    expect(denied.mock.calls.at(-1)?.[0]).toMatchObject({ request: { offset: 0n, length: 0n } });
   });
 
   it("keeps files within the cap on the unary RPCs", async () => {
@@ -118,6 +232,25 @@ describe("files above the unary cap", () => {
     expect(sameBytes(await Session.prototype.readFile.call(session, "/home/tenki/cap"), content)).toBe(true);
     expect(dataPlane.writeFileStream).not.toHaveBeenCalled();
     expect(dataPlane.readFileStream).not.toHaveBeenCalled();
+  });
+
+  it.each([0, 1024 * 1024 * 1024 + 1])("reads one stream when the refusal reports %d bytes", async (reported) => {
+    const content = patterned(UNARY_CAP + 1024);
+    const dataPlane = {
+      readFile: vi.fn(async () => {
+        throw tooLarge("ReadFile", reported);
+      }),
+      readFileStream: vi.fn(async function* () {
+        yield { response: { data: content, eof: true, totalSize: BigInt(content.byteLength) } };
+      }),
+    };
+    const session = fakeSession(dataPlane);
+    const lanes = vi.spyOn(session, "requireDataPlaneLanes");
+
+    const got = await Session.prototype.readFile.call(session, "/home/tenki/big");
+
+    expect(lanes).not.toHaveBeenCalled();
+    expect(sameBytes(got, content)).toBe(true);
   });
 
   it("does not fall back to the stream for other read errors", async () => {

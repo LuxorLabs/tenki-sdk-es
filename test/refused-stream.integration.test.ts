@@ -70,7 +70,7 @@ describe("refusedStreamRetry (integration, real connect-node transport)", () => 
 
   it("transparently recovers from REFUSED_STREAM on stream open", async () => {
     server = await startServer(2); // refuse twice, then succeed
-    client = createDataPlaneClient(server.url, fakeCredentials(), "session-1");
+    client = createDataPlaneClient(server.url, fakeCredentials(), "session-1", 0);
 
     await expect(client.stat({ request: { sessionId: "session-1", path: "/" } })).resolves.toBeDefined();
     expect(server.streamCount()).toBe(3); // 2 refusals + 1 success
@@ -78,7 +78,7 @@ describe("refusedStreamRetry (integration, real connect-node transport)", () => 
 
   it("gives up after the retry cap when REFUSED_STREAM never clears", async () => {
     server = await startServer(Number.POSITIVE_INFINITY); // always refuse
-    client = createDataPlaneClient(server.url, fakeCredentials(), "session-1");
+    client = createDataPlaneClient(server.url, fakeCredentials(), "session-1", 0);
 
     await expect(client.stat({ request: { sessionId: "session-1", path: "/" } })).rejects.toThrow();
     expect(server.streamCount()).toBe(REFUSED_STREAM_MAX_RETRIES + 1); // initial + 3 retries

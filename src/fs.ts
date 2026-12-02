@@ -81,6 +81,70 @@ export async function readFileStream(
   });
 }
 
+const PARALLEL_READ_LANES = 8;
+const PARALLEL_READ_MIN_PART_BYTES = 8 * 1024 * 1024;
+// Larger files are read over one stream instead of allocating the size the sandbox reports up front.
+const PARALLEL_READ_MAX_BYTES = 1024 * 1024 * 1024;
+
+export function parallelReadSizeOk(size: number): boolean {
+  return size > 0 && size <= PARALLEL_READ_MAX_BYTES;
+}
+
+// Reads a file of `size` bytes as byte ranges over several data-plane connections at once. Returns
+// undefined when a range failed, or the file changed during the read, so the caller can fall back to one stream.
+export async function readFileParallel(session: Session, path: string, size: number): Promise<Uint8Array | undefined> {
+  // Each lane opens the path itself, so a replace between their opens would mix two versions of the file.
+  const before = await stat(session, path).catch(() => undefined);
+  if (before?.size !== BigInt(size)) return undefined;
+  const lanes = Math.max(1, Math.min(PARALLEL_READ_LANES, Math.ceil(size / PARALLEL_READ_MIN_PART_BYTES)));
+  const clients = await session.requireDataPlaneLanes(lanes);
+  const part = Math.ceil(size / clients.length);
+  const content = new Uint8Array(size);
+  const abort = new AbortController();
+  let sizeChanged = false;
+  try {
+    await Promise.all(
+      clients.map(async (client, lane) => {
+        const offset = lane * part;
+        const end = Math.min(size, offset + part);
+        if (offset >= end) return;
+        const request = create(ReadFileStreamRequestSchema, {
+          sessionId: session.id,
+          path,
+          offset: BigInt(offset),
+          length: BigInt(end - offset),
+        });
+        let at = offset;
+        const responses = client.readFileStream(
+          create(SandboxSessionDataPlaneServiceReadFileStreamRequestSchema, { request }),
+          { signal: abort.signal },
+        );
+        for await (const frame of unwrapReadFileStream(responses)) {
+          if (frame.totalSize !== BigInt(size) || at + frame.data.byteLength > end) {
+            sizeChanged = true;
+            abort.abort();
+            return;
+          }
+          content.set(frame.data, at);
+          at += frame.data.byteLength;
+          if (frame.eof) break;
+        }
+        if (at !== end) {
+          sizeChanged = true;
+          abort.abort();
+        }
+      }),
+    );
+  } catch {
+    abort.abort();
+    return undefined;
+  }
+  if (sizeChanged) return undefined;
+  const after = await stat(session, path).catch(() => undefined);
+  if (after?.size !== before.size || after.modifiedUnixNs !== before.modifiedUnixNs) return undefined;
+  return content;
+}
+
 const RPC_DONE = Symbol("rpc-done");
 
 export async function writeFileStream(

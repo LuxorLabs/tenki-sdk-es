@@ -19,7 +19,7 @@ export const dataPlaneCredentialHeader = "x-tenki-session-cert";
 
 interface SharedDataPlaneSessionManager {
   manager: Http2SessionManager;
-  origin: string;
+  key: string;
   references: number;
 }
 
@@ -156,6 +156,7 @@ export function createDataPlaneClient(
   endpoint: string,
   credentials: DataPlaneCredentialManager,
   sessionId: string,
+  lane: number,
 ): Client<typeof SandboxSessionDataPlaneService> {
   // The interceptor is bound to the session and endpoint this client targets.
   // A credential minted for another node, or a request naming another session,
@@ -177,14 +178,17 @@ export function createDataPlaneClient(
   // refusedStreamRetry is outermost so a retried attempt re-runs the credential
   // interceptor (fresh connection re-applies auth).
   const origin = new URL(endpoint).origin;
-  let sharedSessionManager = sharedDataPlaneSessionManagers.get(origin);
+  // Lane 0 is the connection every session on this host shares; higher lanes are extra connections
+  // that parallel transfers spread one file over, since a single TCP connection caps far clients.
+  const key = lane === 0 ? origin : `${origin}#lane${lane}`;
+  let sharedSessionManager = sharedDataPlaneSessionManagers.get(key);
   if (!sharedSessionManager) {
     sharedSessionManager = {
       manager: new DrainingHttp2SessionManager(origin, KEEPALIVE_PING_OPTIONS, DATA_PLANE_SESSION_OPTIONS),
-      origin,
+      key,
       references: 0,
     };
-    sharedDataPlaneSessionManagers.set(origin, sharedSessionManager);
+    sharedDataPlaneSessionManagers.set(key, sharedSessionManager);
   }
   sharedSessionManager.references++;
   const transport = createGrpcTransport({
@@ -249,7 +253,7 @@ export function warmDataPlaneEndpoints(endpoints: readonly string[]): void {
     if (!sharedSessionManager) {
       sharedSessionManager = {
         manager: new DrainingHttp2SessionManager(origin, KEEPALIVE_PING_OPTIONS, DATA_PLANE_SESSION_OPTIONS),
-        origin,
+        key: origin,
         references: 0,
       };
       sharedDataPlaneSessionManagers.set(origin, sharedSessionManager);
@@ -273,8 +277,8 @@ export function closeDataPlaneConnection(client?: Client<typeof SandboxSessionDa
   dataPlaneSessionManagers.delete(client);
   sharedSessionManager.references--;
   if (sharedSessionManager.references > 0) return;
-  if (sharedDataPlaneSessionManagers.get(sharedSessionManager.origin) === sharedSessionManager) {
-    sharedDataPlaneSessionManagers.delete(sharedSessionManager.origin);
+  if (sharedDataPlaneSessionManagers.get(sharedSessionManager.key) === sharedSessionManager) {
+    sharedDataPlaneSessionManagers.delete(sharedSessionManager.key);
   }
   sharedSessionManager.manager.abort();
 }

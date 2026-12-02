@@ -220,7 +220,7 @@ describe("SDK identity headers", () => {
       }),
       endpoint,
     );
-    const client = createDataPlaneClient(endpoint, credentials, "session-1");
+    const client = createDataPlaneClient(endpoint, credentials, "session-1", 0);
     try {
       await client.stat({ request: { sessionId: "session-1", path: "/" } } as never);
       expect(seen).toEqual(["typescript"]);

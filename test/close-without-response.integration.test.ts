@@ -51,7 +51,7 @@ describe("stream closed without a response (integration, real connect-node trans
 
   it("rejects a unary call instead of hanging", async () => {
     server = await startServer();
-    client = createDataPlaneClient(server.url, fakeCredentials(), "session-1");
+    client = createDataPlaneClient(server.url, fakeCredentials(), "session-1", 0);
 
     const outcome = await settleWithin(
       client.writeFile({ request: { sessionId: "session-1", path: "/home/tenki/a", content: new Uint8Array(4) } }).then(
@@ -66,7 +66,7 @@ describe("stream closed without a response (integration, real connect-node trans
 
   it("rejects a command run instead of hanging", async () => {
     server = await startServer();
-    const dataPlane = createDataPlaneClient(server.url, fakeCredentials(), "session-1");
+    const dataPlane = createDataPlaneClient(server.url, fakeCredentials(), "session-1", 0);
     client = dataPlane;
     const session = {
       id: "session-1",

@@ -40,6 +40,8 @@ import {
 import {
   list as listFs,
   mkdir as mkdirFs,
+  parallelReadSizeOk,
+  readFileParallel,
   readFileStream,
   remove as removeFs,
   stat as statFs,
@@ -335,6 +337,7 @@ export class Session implements SessionHandle, AsyncDisposable {
   private dataPlaneWarmStarted = false;
   private dataPlaneCredential?: DataPlaneCredentialManager;
   private dataPlaneClient?: Client<typeof SandboxSessionDataPlaneService>;
+  private dataPlaneLaneClients: Client<typeof SandboxSessionDataPlaneService>[] = [];
   private dataPlaneVerifiedClient?: Client<typeof SandboxSessionDataPlaneService>;
   private dataPlaneEndpointFromHint = false;
   private readonly dataPlaneEndpointHints = new DataPlaneEndpointHints();
@@ -518,6 +521,26 @@ export class Session implements SessionHandle, AsyncDisposable {
     return dataPlane;
   }
 
+  // The shared data-plane client followed by up to count-1 clients on their own connections to the same host.
+  async requireDataPlaneLanes(count: number): Promise<Client<typeof SandboxSessionDataPlaneService>[]> {
+    const primary = await this.requireDataPlane();
+    const credential = this.dataPlaneCredential;
+    // A close or endpoint reset during the await would leave new lanes that nothing releases.
+    if (this.dataPlaneClosed || this.dataPlaneClient !== primary || !credential || !this.dataPlaneEndpoint) {
+      return [primary];
+    }
+    while (this.dataPlaneLaneClients.length < count - 1) {
+      const lane = this.dataPlaneLaneClients.length + 1;
+      this.dataPlaneLaneClients.push(createDataPlaneClient(this.dataPlaneEndpoint, credential, this.id, lane));
+    }
+    return [primary, ...this.dataPlaneLaneClients.slice(0, count - 1)];
+  }
+
+  private closeDataPlaneLanes(): void {
+    for (const client of this.dataPlaneLaneClients) closeDataPlaneConnection(client);
+    this.dataPlaneLaneClients = [];
+  }
+
   // Probe the edge until it stops returning the transient cold-start 404 (Edge applies the route async).
   private async ensureDataPlaneServing(client: Client<typeof SandboxSessionDataPlaneService>): Promise<void> {
     if (this.dataPlaneVerifiedClient === client) return;
@@ -566,6 +589,7 @@ export class Session implements SessionHandle, AsyncDisposable {
       return;
     }
     closeDataPlaneConnection(this.dataPlaneClient);
+    this.closeDataPlaneLanes();
     this.dataPlaneEndpoint = endpoint;
     if (!this.dataPlaneCredential) {
       this.dataPlaneCredential = new DataPlaneCredentialManager(this, dataPlane?.credential, endpoint);
@@ -576,13 +600,14 @@ export class Session implements SessionHandle, AsyncDisposable {
       // left alone, and the interceptor refuses to attach it here.
       this.dataPlaneCredential.adoptEndpoint(endpoint);
     }
-    this.dataPlaneClient = createDataPlaneClient(endpoint, this.dataPlaneCredential, this.id);
+    this.dataPlaneClient = createDataPlaneClient(endpoint, this.dataPlaneCredential, this.id, 0);
     this.dataPlaneEndpointFromHint = endpointFromHint;
   }
 
   private resetDataPlane(): void {
     this.dataPlaneCredential?.stop();
     closeDataPlaneConnection(this.dataPlaneClient);
+    this.closeDataPlaneLanes();
     this.dataPlaneEndpointHints.clear();
     this.dataPlaneEndpoint = "";
     this.dataPlaneCredential = undefined;
@@ -867,6 +892,11 @@ export class Session implements SessionHandle, AsyncDisposable {
     } catch (err) {
       const mapped = mapError(err);
       if (!(mapped instanceof FileTooLargeError)) throw mapped;
+      const size = Number(mapped.sizeBytes);
+      if (parallelReadSizeOk(size)) {
+        const content = await readFileParallel(this, path, size);
+        if (content) return content;
+      }
     }
     const chunks: Uint8Array[] = [];
     let total = 0;

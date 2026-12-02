@@ -36,7 +36,7 @@ function credentialManager(value: string, endpoint: string): DataPlaneCredential
 describe("data-plane credential routing", () => {
   it("refuses to send a credential minted for another endpoint", async () => {
     const credentials = credentialManager("cred-for-node-B", NODE_B);
-    const client = createDataPlaneClient(NODE_A, credentials, "session-1");
+    const client = createDataPlaneClient(NODE_A, credentials, "session-1", 0);
 
     await expect(client.stat({ request: { sessionId: "session-1", path: "/home/tenki" } } as never)).rejects.toSatisfy(
       (err: unknown) =>
@@ -48,7 +48,7 @@ describe("data-plane credential routing", () => {
 
   it("refuses a request that names another session", async () => {
     const credentials = credentialManager("cred-for-node-A", NODE_A);
-    const client = createDataPlaneClient(NODE_A, credentials, "session-1");
+    const client = createDataPlaneClient(NODE_A, credentials, "session-1", 0);
 
     await expect(client.stat({ request: { sessionId: "session-2", path: "/home/tenki" } } as never)).rejects.toSatisfy(
       (err: unknown) =>

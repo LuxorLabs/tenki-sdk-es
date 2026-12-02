@@ -22,6 +22,7 @@ describe("DataPlaneCredentialManager", () => {
       "https://sandbox.example.com",
       { current: () => "credential" } as never,
       "session-1",
+      0,
     );
 
     closeDataPlaneConnection(client);
@@ -36,11 +37,13 @@ describe("DataPlaneCredentialManager", () => {
       "https://sandbox.example.com",
       { current: () => "first" } as never,
       "session-1",
+      0,
     );
     const second = createDataPlaneClient(
       "https://sandbox.example.com/",
       { current: () => "second" } as never,
       "session-2",
+      0,
     );
 
     closeDataPlaneConnection(first);
@@ -48,6 +51,30 @@ describe("DataPlaneCredentialManager", () => {
 
     closeDataPlaneConnection(second);
     expect(abort).toHaveBeenCalledOnce();
+  });
+
+  it("gives each transfer lane its own session manager on the same origin", () => {
+    const abort = vi.spyOn(Http2SessionManager.prototype, "abort");
+    const shared = createDataPlaneClient(
+      "https://sandbox.example.com",
+      { current: () => "c" } as never,
+      "session-1",
+      0,
+    );
+    const lane = createDataPlaneClient("https://sandbox.example.com", { current: () => "c" } as never, "session-1", 1);
+    const sameLane = createDataPlaneClient(
+      "https://sandbox.example.com",
+      { current: () => "c" } as never,
+      "session-2",
+      1,
+    );
+
+    closeDataPlaneConnection(lane);
+    expect(abort).not.toHaveBeenCalled();
+    closeDataPlaneConnection(sameLane);
+    expect(abort).toHaveBeenCalledOnce();
+    closeDataPlaneConnection(shared);
+    expect(abort).toHaveBeenCalledTimes(2);
   });
 
   it("warms candidate origins in the shared pool a later client reuses", () => {
@@ -61,6 +88,7 @@ describe("DataPlaneCredentialManager", () => {
       "https://warm.example.com/",
       { current: () => "credential" } as never,
       "session-1",
+      0,
     );
     closeDataPlaneConnection(client);
     expect(abort).toHaveBeenCalledOnce();

@@ -70,7 +70,7 @@ describe("data-plane session memory (integration, real connect-node transport)",
       const content = new Uint8Array(chunkBytes);
       const writes = Array.from({ length: CONCURRENT_WRITES }, (_, i) => {
         const sessionId = `session-${i % 4}`;
-        const client = createDataPlaneClient(server!.url, fakeCredentials(), sessionId);
+        const client = createDataPlaneClient(server!.url, fakeCredentials(), sessionId, 0);
         return client.writeFile({ request: { sessionId, path: `/home/tenki/part-${i}`, content } });
       });
 
