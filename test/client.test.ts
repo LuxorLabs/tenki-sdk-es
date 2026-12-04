@@ -106,6 +106,7 @@ describe("TenkiSandbox client TLS options", () => {
 
     await expect(client.create({ cpuCores: 129 })).rejects.toThrow(InvalidResourceConfigError);
     await expect(client.create({ memoryMb: 8089 })).rejects.toThrow(InvalidResourceConfigError);
+    await expect(client.create({ memoryMb: 128 })).rejects.toThrow("memoryMb must be between 256 and 524288");
     await expect(client.create({ diskSizeGb: 3 })).rejects.toThrow(InvalidResourceConfigError);
 
     expect(createSession).not.toHaveBeenCalled();
