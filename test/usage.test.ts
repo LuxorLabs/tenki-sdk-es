@@ -46,6 +46,38 @@ describe("getUsage", () => {
     ]);
   });
 
+  it("passes concurrent vCPU and memory entries through with their units", async () => {
+    const client = makeClient({
+      getWorkspaceSandboxUsage: vi.fn(async () =>
+        create(GetWorkspaceSandboxUsageResponseSchema, {
+          limits: [
+            create(WorkspaceSandboxUsageLimitSchema, {
+              key: "max_concurrent_vcpus",
+              label: "Concurrent vCPUs",
+              unit: SandboxUsageUnit.COUNT,
+              current: 12n,
+              max: 250n,
+            }),
+            create(WorkspaceSandboxUsageLimitSchema, {
+              key: "max_concurrent_memory",
+              label: "Concurrent memory",
+              unit: SandboxUsageUnit.BYTES,
+              current: 24n * 1024n ** 3n,
+              max: 500n * 1024n ** 3n,
+            }),
+          ],
+        }),
+      ),
+    });
+
+    const usage = await client.getUsage();
+
+    expect(usage.map(({ key, unit, current, max }) => ({ key, unit, current, max }))).toEqual([
+      { key: "max_concurrent_vcpus", unit: "count", current: 12, max: 250 },
+      { key: "max_concurrent_memory", unit: "bytes", current: 24 * 1024 ** 3, max: 500 * 1024 ** 3 },
+    ]);
+  });
+
   it("leaves max undefined when the limit is unset (unlimited)", async () => {
     const client = makeClient({
       getWorkspaceSandboxUsage: vi.fn(async () =>

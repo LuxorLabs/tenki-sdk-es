@@ -732,11 +732,12 @@ export class TenkiSandbox implements AsyncDisposable {
   }
 
   /**
-   * Current usage vs. limits for a workspace — concurrent sessions, snapshots,
-   * volumes, etc. Each entry carries `current` and an optional `max`. Look up
-   * the `"max_concurrent_jobs"` key to check the shared concurrency quota before
-   * creating a session, so the UI can surface a "limit reached" state up front
-   * instead of letting the create fail.
+   * Current usage vs. limits for a workspace — concurrent vCPUs and memory,
+   * storage, etc. Each entry carries `current` and an optional `max`. Look up
+   * the `"max_concurrent_vcpus"` and `"max_concurrent_memory"` keys to check the
+   * shared compute quota before creating a session, so the UI can surface a
+   * "limit reached" state up front instead of letting the create fail.
+   * `"max_concurrent_jobs"` is still returned for older clients.
    */
   async getUsage(): Promise<WorkspaceUsageLimit[]> {
     try {

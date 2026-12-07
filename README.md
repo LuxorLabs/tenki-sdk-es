@@ -749,6 +749,17 @@ console.log(
 );
 ```
 
+## Usage and limits
+
+```typescript
+const usage = await sandbox.getUsage();
+const vcpus = usage.find((limit) => limit.key === "max_concurrent_vcpus");
+if (vcpus?.max !== undefined) console.log(`${vcpus.current} of ${vcpus.max} vCPUs in use`);
+```
+
+Concurrent compute is reported as `max_concurrent_vcpus` (a count) and `max_concurrent_memory` (bytes) when the
+Workspace has those limits. `max_concurrent_jobs` is still returned for older clients; prefer the compute entries.
+
 ## Error Handling
 
 All SDK errors extend `SandboxError`:
