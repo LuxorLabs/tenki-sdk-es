@@ -1289,6 +1289,8 @@ export type Snapshot = Message<"tenki.sandbox.v1.Snapshot"> & {
   sizeBytes: bigint;
 
   /**
+   * May be 0 until durability_state is DURABLE.
+   *
    * @generated from field: int64 compressed_bytes = 7;
    */
   compressedBytes: bigint;
@@ -6801,6 +6803,8 @@ export type CreateSnapshotRequest = Message<"tenki.sandbox.v1.CreateSnapshotRequ
   /**
    * async returns after the snapshot row is created and dispatches the host
    * operation in the background. The snapshot can be polled with GetSnapshot.
+   * Without async the call returns once the snapshot is READY while its upload
+   * continues: wait for durability_state DURABLE before a registry publish.
    *
    * @generated from field: bool async = 5;
    */

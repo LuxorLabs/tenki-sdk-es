@@ -202,6 +202,8 @@ export interface DetachVolumeOptions {
 export interface CreateSnapshotOptions {
   name?: string;
   expiresAt?: Date;
+  /** Return as soon as the snapshot is accepted. Without it the call returns once the snapshot is READY; its upload
+   * to durable storage continues, so call waitForSnapshotDurable before publishing it to the registry. */
   async?: boolean;
 }
 

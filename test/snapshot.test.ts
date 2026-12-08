@@ -4,12 +4,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TenkiSandbox } from "../src/client.js";
 import { snapshotReadyPollDelayMs } from "../src/constants.js";
-import { SnapshotFailedError, SnapshotNotFoundError, SnapshotWaitTimeoutError } from "../src/errors.js";
+import {
+  SnapshotFailedError,
+  SnapshotNotDurableError,
+  SnapshotNotFoundError,
+  SnapshotWaitTimeoutError,
+} from "../src/errors.js";
 import {
   CreateSnapshotResponseSchema,
   GetSnapshotResponseSchema,
   ListDanglingSnapshotsResponseSchema,
   ListSessionSnapshotsResponseSchema,
+  SnapshotDurabilityState,
   SnapshotSchema,
   SnapshotState,
 } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
@@ -170,6 +176,115 @@ describe("Snapshot client", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("exposes the durability state and upload error of a snapshot", async () => {
+    const client = makeClient({
+      getSnapshot: vi.fn(async () =>
+        create(GetSnapshotResponseSchema, {
+          snapshot: create(SnapshotSchema, {
+            id: "snap-001",
+            state: SnapshotState.READY,
+            durabilityState: SnapshotDurabilityState.DURABLE_CEPH,
+            propagationError: "upload failed: 503",
+          }),
+        }),
+      ),
+    });
+
+    const snap = await client.getSnapshot("snap-001");
+
+    expect(snap.durabilityState).toBe("DURABLE_CEPH");
+    expect(snap.propagationError).toBe("upload failed: 503");
+  });
+
+  it("waits through the upload until the snapshot is durable", async () => {
+    vi.useFakeTimers();
+    try {
+      const uploads = [
+        SnapshotDurabilityState.LOCAL_READY,
+        SnapshotDurabilityState.DURABLE_CEPH,
+        SnapshotDurabilityState.DURABLE,
+      ];
+      const getSnapshot = vi.fn(async () =>
+        create(GetSnapshotResponseSchema, {
+          snapshot: create(SnapshotSchema, {
+            id: "snap-001",
+            state: SnapshotState.READY,
+            durabilityState: uploads.shift() ?? SnapshotDurabilityState.DURABLE,
+          }),
+        }),
+      );
+      const client = makeClient({ getSnapshot });
+
+      const waiting = client.waitForSnapshotDurable("snap-001", 60_000);
+      await vi.advanceTimersByTimeAsync(5_000);
+
+      expect((await waiting).durabilityState).toBe("DURABLE");
+      expect(getSnapshot).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    [
+      "the upload failed",
+      { state: SnapshotState.READY, durabilityState: SnapshotDurabilityState.PROPAGATION_FAILED },
+      SnapshotNotDurableError,
+    ],
+    [
+      "the upload failed after reaching cluster storage",
+      {
+        state: SnapshotState.READY,
+        durabilityState: SnapshotDurabilityState.DURABLE_CEPH,
+        propagationError: "upload failed: 503",
+      },
+      SnapshotNotDurableError,
+    ],
+    [
+      "durability was never tracked",
+      { state: SnapshotState.READY, durabilityState: SnapshotDurabilityState.UNSPECIFIED },
+      SnapshotNotDurableError,
+    ],
+    [
+      "the snapshot failed",
+      { state: SnapshotState.FAILED, failureReason: "rootfs capture failed" },
+      SnapshotFailedError,
+    ],
+    [
+      "the snapshot was deleted",
+      { state: SnapshotState.DELETED, durabilityState: SnapshotDurabilityState.LOCAL_READY },
+      SnapshotNotFoundError,
+    ],
+  ])("stops the durable wait at once when %s", async (_name, fields, wantError) => {
+    const getSnapshot = vi.fn(async () =>
+      create(GetSnapshotResponseSchema, { snapshot: create(SnapshotSchema, { id: "snap-001", ...fields }) }),
+    );
+    const client = makeClient({ getSnapshot });
+
+    const err = await client.waitForSnapshotDurable("snap-001", 60_000).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(wantError);
+    expect(getSnapshot).toHaveBeenCalledTimes(1);
+  });
+
+  it("times out a durable wait while the upload is still running", async () => {
+    const getSnapshot = vi.fn(async () =>
+      create(GetSnapshotResponseSchema, {
+        snapshot: create(SnapshotSchema, {
+          id: "snap-001",
+          state: SnapshotState.READY,
+          durabilityState: SnapshotDurabilityState.LOCAL_READY,
+        }),
+      }),
+    );
+    const client = makeClient({ getSnapshot });
+
+    const err = await client.waitForSnapshotDurable("snap-001", 10).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(SnapshotWaitTimeoutError);
+    expect((err as Error).message).toContain('waitForSnapshotDurable("snap-001")');
   });
 
   it("fails on not found once the grace window has passed", async () => {

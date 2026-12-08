@@ -18,6 +18,7 @@ import {
   DEFAULT_TIMEOUT_MS,
   GATEWAY_URL_ENVS,
   pollBackoffMs,
+  SNAPSHOT_DURABLE_POLL_INTERVAL_MS,
   SNAPSHOT_NOT_FOUND_GRACE_MS,
   snapshotReadyPollDelayMs,
 } from "./constants.js";
@@ -180,7 +181,7 @@ import { validateCreateResources, validateTemplateResources } from "./resources.
 import { secretFileToProto, validSecretFiles } from "./secret-files.js";
 import { egressHttpRuleToProto, isReady, isTerminal, Session } from "./session.js";
 import type { Snapshot, SnapshotDownloadURL } from "./snapshot.js";
-import { snapshotFromProto, snapshotIsReady, snapshotIsTerminal } from "./snapshot.js";
+import { snapshotFromProto, snapshotIsDurable, snapshotIsReady, snapshotIsTerminal } from "./snapshot.js";
 import type { SSHCert } from "./ssh-cert.js";
 import { issueSandboxSSHCert } from "./ssh-cert.js";
 import type { SSHConnection, SSHConnectOptions } from "./ssh.js";
@@ -957,6 +958,25 @@ export class TenkiSandbox implements AsyncDisposable {
     }
     throw new SnapshotWaitTimeoutError(
       `timeout waiting for snapshot ${snapshotId} to become ready; it is still being created, call waitSnapshotReady("${snapshotId}") to keep waiting`,
+    );
+  }
+
+  /** Resolves once the snapshot's upload to durable storage is complete; a registry publish needs that. */
+  async waitForSnapshotDurable(snapshotId: string, timeoutMs?: number, signal?: AbortSignal): Promise<Snapshot> {
+    const started = Date.now();
+    const deadline = started + (timeoutMs ?? DEFAULT_SNAPSHOT_CREATE_TIMEOUT_MS);
+    while (Date.now() < deadline) {
+      signal?.throwIfAborted();
+      const snap = await this.getSnapshot(snapshotId).catch((err: unknown) => {
+        const retryable = err instanceof SnapshotNotFoundError && Date.now() - started < SNAPSHOT_NOT_FOUND_GRACE_MS;
+        if (!retryable) throw err;
+        return undefined;
+      });
+      if (snap && snapshotIsDurable(snap)) return snap;
+      await sleep(SNAPSHOT_DURABLE_POLL_INTERVAL_MS, signal);
+    }
+    throw new SnapshotWaitTimeoutError(
+      `timeout waiting for snapshot ${snapshotId} to become durable; call waitForSnapshotDurable("${snapshotId}") to keep waiting`,
     );
   }
 

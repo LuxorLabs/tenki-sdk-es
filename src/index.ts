@@ -63,7 +63,7 @@ export type { DiskUsage } from "./disk.js";
 export { stdoutText, stderrText, isSuccess } from "./result.js";
 export { isDiskExhausted, diskUsedBytes, diskUsedPercent } from "./disk.js";
 
-export type { Snapshot, SnapshotDownloadURL, SnapshotState } from "./snapshot.js";
+export type { Snapshot, SnapshotDownloadURL, SnapshotDurabilityState, SnapshotState } from "./snapshot.js";
 export type { Volume, VolumeAttachment, VolumeState } from "./volume.js";
 export { volumeIsDeletable } from "./volume.js";
 export type {

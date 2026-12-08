@@ -1,12 +1,16 @@
 import { timestampDate } from "@bufbuild/protobuf/wkt";
 
+import { SnapshotFailedError, SnapshotNotDurableError, SnapshotNotFoundError } from "./errors.js";
 import type { Snapshot as ProtoSnapshot } from "./internal/proto/tenki/sandbox/v1/sandbox_pb.js";
 import {
+  SnapshotDurabilityState as ProtoSnapshotDurabilityState,
   SnapshotState as ProtoSnapshotState,
   SnapshotType as ProtoSnapshotType,
 } from "./internal/proto/tenki/sandbox/v1/sandbox_pb.js";
 
 export type SnapshotState = "UNSPECIFIED" | "CREATING" | "READY" | "FAILED" | "DELETING" | "DELETED";
+/** LOCAL_READY: on the host that took it. DURABLE_CEPH: on shared cluster storage. DURABLE: uploaded to object storage. */
+export type SnapshotDurabilityState = "UNSPECIFIED" | "LOCAL_READY" | "DURABLE_CEPH" | "DURABLE" | "PROPAGATION_FAILED";
 export type SnapshotType = "UNSPECIFIED" | "USER" | "PAUSE" | "TEMPLATE";
 
 export interface SnapshotDownloadURL {
@@ -21,6 +25,7 @@ export interface Snapshot {
   name: string;
   state: SnapshotState;
   sizeBytes: number;
+  /** May be 0 until durabilityState is DURABLE. */
   compressedBytes: number;
   memoryBytes: number;
   baseImageId: string;
@@ -35,6 +40,9 @@ export interface Snapshot {
   readonly hasRuntimeSecrets: boolean;
   /** Set when state is FAILED. */
   failureReason?: string;
+  durabilityState: SnapshotDurabilityState;
+  /** Set when the upload to durable storage failed. */
+  propagationError?: string;
 }
 
 export function snapshotStateFromProto(state: ProtoSnapshotState): SnapshotState {
@@ -51,6 +59,50 @@ export function snapshotStateFromProto(state: ProtoSnapshotState): SnapshotState
       return "DELETED";
     default:
       return "UNSPECIFIED";
+  }
+}
+
+export function snapshotDurabilityStateFromProto(state: ProtoSnapshotDurabilityState): SnapshotDurabilityState {
+  switch (state) {
+    case ProtoSnapshotDurabilityState.LOCAL_READY:
+      return "LOCAL_READY";
+    case ProtoSnapshotDurabilityState.DURABLE_CEPH:
+      return "DURABLE_CEPH";
+    case ProtoSnapshotDurabilityState.DURABLE:
+      return "DURABLE";
+    case ProtoSnapshotDurabilityState.PROPAGATION_FAILED:
+      return "PROPAGATION_FAILED";
+    default:
+      return "UNSPECIFIED";
+  }
+}
+
+/** Returns true once the snapshot is DURABLE, false while its upload may still finish, and throws when it never will. */
+export function snapshotIsDurable(snap: Snapshot): boolean {
+  if (snap.state === "FAILED") {
+    const reason = snap.failureReason ? `: ${snap.failureReason}` : "";
+    throw new SnapshotFailedError(`snapshot ${snap.id} failed${reason}`, { failureReason: snap.failureReason });
+  }
+  if (snap.state === "DELETING" || snap.state === "DELETED") {
+    throw new SnapshotNotFoundError(`snapshot ${snap.id} was deleted`);
+  }
+  switch (snap.durabilityState) {
+    case "DURABLE":
+      return true;
+    case "PROPAGATION_FAILED":
+      throw new SnapshotNotDurableError(`snapshot ${snap.id} upload did not become durable`);
+    case "DURABLE_CEPH":
+      if (!snap.propagationError) return false;
+      throw new SnapshotNotDurableError(
+        `snapshot ${snap.id} is on cluster storage but its upload failed: ${snap.propagationError}`,
+      );
+    case "UNSPECIFIED":
+      if (snap.state !== "READY") return false;
+      throw new SnapshotNotDurableError(
+        `snapshot ${snap.id} has unspecified durability state; it may predate durability tracking`,
+      );
+    default:
+      return false;
   }
 }
 
@@ -96,5 +148,7 @@ export function snapshotFromProto(proto: ProtoSnapshot): Snapshot {
     rawImageAvailable: proto.rawImageAvailable,
     hasRuntimeSecrets: proto.hasRuntimeSecrets,
     failureReason: proto.failureReason || undefined,
+    durabilityState: snapshotDurabilityStateFromProto(proto.durabilityState),
+    propagationError: proto.propagationError || undefined,
   };
 }
