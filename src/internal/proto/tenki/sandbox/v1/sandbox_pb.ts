@@ -2156,7 +2156,8 @@ export type WorkspacePreviewDomain = Message<"tenki.sandbox.v1.WorkspacePreviewD
 
   /**
    * Base domain for the workspace's previews in this region, e.g.
-   * "<ws-slug>.us.sb.tenki.sh". The certificate covers "*.<hostname>".
+   * "<ws-slug>.us.sb.luxor.sh". The certificate covers "*.<hostname>". Empty
+   * when status is WILDCARD_STATUS_DISABLED.
    *
    * @generated from field: string hostname = 2;
    */
