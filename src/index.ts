@@ -56,7 +56,13 @@ export type {
   TunnelTerminationReason,
 } from "./tunnel.js";
 export { list, mkdir, readFileStream, remove, stat, writeFileStream } from "./fs.js";
-export type { FileInfo, ListOptions as FsListOptions, ReadStreamOptions, WriteStreamOptions } from "./fs.js";
+export type {
+  FileInfo,
+  FileUserOptions,
+  ListOptions as FsListOptions,
+  ReadStreamOptions,
+  WriteStreamOptions,
+} from "./fs.js";
 
 export type { ExecResult, CommandStatus } from "./result.js";
 export type { DiskUsage } from "./disk.js";

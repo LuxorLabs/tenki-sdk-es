@@ -41,13 +41,18 @@ export interface FileInfo {
   symlinkTarget?: string;
 }
 
-export interface ReadStreamOptions {
+/** Guest account a file call acts as, such as "root"; omitted uses the session's default user. */
+export interface FileUserOptions {
+  user?: string;
+}
+
+export interface ReadStreamOptions extends FileUserOptions {
   offset?: bigint | number;
   length?: bigint | number;
   chunkBytes?: number;
 }
 
-export interface WriteStreamOptions {
+export interface WriteStreamOptions extends FileUserOptions {
   mode?: number;
   truncate?: boolean;
   sync?: boolean;
@@ -55,7 +60,7 @@ export interface WriteStreamOptions {
   privileged?: boolean;
 }
 
-export interface ListOptions {
+export interface ListOptions extends FileUserOptions {
   includeHidden?: boolean;
 }
 
@@ -70,8 +75,11 @@ export async function readFileStream(
     offset: toBigInt(options?.offset),
     length: toBigInt(options?.length),
     chunkBytes: options?.chunkBytes ?? 0,
+    user: options?.user ?? "",
   });
 
+  // Refuse a named user when the call is made, as the other file calls do, not when the stream is first read.
+  if (options?.user) await session.requireFileUser(options.user);
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
@@ -167,6 +175,7 @@ export async function writeFileStream(
   data: ReadableStream<Uint8Array>,
   options?: WriteStreamOptions,
 ): Promise<void> {
+  if (options?.user) await session.requireFileUser(options.user);
   await streamWrite(await session.requireDataPlane(), session.id, path, data, options, undefined, undefined);
 }
 
@@ -213,6 +222,7 @@ async function streamWrite(
           truncate: options?.truncate ?? true,
           sync: options?.sync ?? false,
           privileged: options?.privileged ?? false,
+          user: options?.user ?? "",
           ...part,
         },
       },
@@ -320,9 +330,10 @@ function parallelWritesUnavailable(err: unknown): boolean {
   return err instanceof Error && err.message.includes("does not support parallel file writes");
 }
 
-export async function stat(session: Session, path: string): Promise<FileInfo> {
+export async function stat(session: Session, path: string, options?: FileUserOptions): Promise<FileInfo> {
   try {
-    const request = create(StatRequestSchema, { sessionId: session.id, path });
+    if (options?.user) await session.requireFileUser(options.user);
+    const request = create(StatRequestSchema, { sessionId: session.id, path, user: options?.user ?? "" });
     const dataPlane = await session.requireDataPlane();
     const resp: StatResponse = (
       await dataPlane.stat(create(SandboxSessionDataPlaneServiceStatRequestSchema, { request }))
@@ -344,9 +355,16 @@ export async function stat(session: Session, path: string): Promise<FileInfo> {
   }
 }
 
-export async function mkdir(session: Session, path: string): Promise<void> {
+export async function mkdir(session: Session, path: string, options?: FileUserOptions): Promise<void> {
   try {
-    const request = create(MkdirRequestSchema, { sessionId: session.id, path, mode: 0o755, recursive: true });
+    if (options?.user) await session.requireFileUser(options.user);
+    const request = create(MkdirRequestSchema, {
+      sessionId: session.id,
+      path,
+      mode: 0o755,
+      recursive: true,
+      user: options?.user ?? "",
+    });
     const dataPlane = await session.requireDataPlane();
     await dataPlane.mkdir(create(SandboxSessionDataPlaneServiceMkdirRequestSchema, { request }));
   } catch (err) {
@@ -354,9 +372,15 @@ export async function mkdir(session: Session, path: string): Promise<void> {
   }
 }
 
-export async function remove(session: Session, path: string): Promise<void> {
+export async function remove(session: Session, path: string, options?: FileUserOptions): Promise<void> {
   try {
-    const request = create(RemoveRequestSchema, { sessionId: session.id, path, recursive: true });
+    if (options?.user) await session.requireFileUser(options.user);
+    const request = create(RemoveRequestSchema, {
+      sessionId: session.id,
+      path,
+      recursive: true,
+      user: options?.user ?? "",
+    });
     const dataPlane = await session.requireDataPlane();
     await dataPlane.remove(create(SandboxSessionDataPlaneServiceRemoveRequestSchema, { request }));
   } catch (err) {
@@ -366,10 +390,12 @@ export async function remove(session: Session, path: string): Promise<void> {
 
 export async function list(session: Session, path: string, options?: ListOptions): Promise<FileInfo[]> {
   try {
+    if (options?.user) await session.requireFileUser(options.user);
     const request = create(ListRequestSchema, {
       sessionId: session.id,
       path,
       includeHidden: options?.includeHidden ?? false,
+      user: options?.user ?? "",
     });
     const dataPlane = await session.requireDataPlane();
     const resp: ListResponse = (

@@ -155,6 +155,16 @@ export interface ExecOptions {
   env?: Record<string, string>;
   /** Adds the secrets delivered to the session to the command environment; `env` still wins. */
   withSecrets?: boolean;
+  /**
+   * Guest account to run as, such as `"root"`, with that account's groups, `HOME`, `USER` and
+   * `LOGNAME`. Omitted runs as the session user. With `privileged` it must be `"root"`.
+   */
+  user?: string;
+  /**
+   * Runs as root but keeps the session user's environment (`HOME` and the rest).
+   * Prefer `user: "root"`, which also sets root's `HOME`, `USER` and `LOGNAME`.
+   */
+  privileged?: boolean;
   onOutput?: (output: Output) => void;
   /** Signals the guest process and rejects the call with the signal's reason. */
   signal?: AbortSignal;

@@ -7,10 +7,12 @@ import { readEnv } from "./env.js";
 import {
   CapabilityUnavailableError,
   dataPlaneNotReadyError,
+  InvalidArgumentError,
   isDataPlaneEdgeNotReady,
   isSessionTerminatedReason,
   mapError,
   PrimitiveTimeoutError,
+  RUN_AS_USER_UNSUPPORTED,
   SandboxError,
   SessionTerminatedError,
   sessionTerminationCause,
@@ -26,11 +28,23 @@ import { sleepReadyBackoff } from "./ready-backoff.js";
 import { isRetryableStreamTransportError } from "./refused-stream.js";
 import type { Session } from "./session.js";
 
+// REFUSED_RUN_STOP_TIMEOUT_MS bounds the wait for a refused run's exit after it is killed.
+const REFUSED_RUN_STOP_TIMEOUT_MS = 5_000;
+
 export interface ProcessRunOptions {
   cwd?: string;
   env?: Record<string, string>;
   stdin?: ReadableStream<Uint8Array>;
+  /**
+   * Runs as root but keeps the session user's environment (`HOME` and the rest).
+   * Prefer `user: "root"`, which also sets root's `HOME`, `USER` and `LOGNAME`.
+   */
   privileged?: boolean;
+  /**
+   * Guest account to run as, such as `"root"`, with that account's groups, `HOME`, `USER` and
+   * `LOGNAME`. Omitted runs as the session user. With `privileged` it must be `"root"`.
+   */
+  user?: string;
   /** Adds the secrets delivered to the session to the environment; `env` still wins. */
   withSecrets?: boolean;
   // Stream output without result capture; both readable streams must be drained.
@@ -152,6 +166,11 @@ export function run(_session: Session, _argv: string[], _options?: ProcessRunOpt
   if (bad !== -1) {
     throw new TypeError(`argv[${bad}] must be a string, got ${argvPartTypeName(argv[bad])}`);
   }
+  if (options?.privileged && options.user && options.user !== "root") {
+    throw new InvalidArgumentError(
+      `privileged runs as root; set user to "root" or leave it empty, not "${options.user}"`,
+    );
+  }
   // protobuf-es puts a non-string straight onto the wire, so coerce here.
   const cmd = argv.map((part) => String(part));
 
@@ -170,6 +189,7 @@ export function run(_session: Session, _argv: string[], _options?: ProcessRunOpt
         env: options?.env ?? {},
         streamStdin: true,
         privileged: options?.privileged ?? false,
+        user: options?.user ?? "",
         withSecrets: options?.withSecrets ?? false,
         timeoutMs: Math.min(timeoutMs, 0xffff_ffff),
       },
@@ -201,7 +221,10 @@ export function run(_session: Session, _argv: string[], _options?: ProcessRunOpt
   let abandonedOnce = false;
   // Closing the outbound queue only half-closes the request side.
   const rpcAbort = new AbortController();
+  // Set when the host started the run as the wrong user: it is killed and its output dropped before the refusal.
+  let refused = false;
   const responses = (async function* () {
+    if (options?.user) await session.requireRunAsUser();
     const deadline = Date.now() + session.dataPlaneReadyBudgetMs();
     let reauthAttempted = false;
     for (let attempt = 0; ; attempt++) {
@@ -233,7 +256,8 @@ export function run(_session: Session, _argv: string[], _options?: ProcessRunOpt
           receivedResponse,
         });
         if (abandonedOnce) return;
-        if (!reauthAttempted && (await session.reauthOnUnauthenticated(err))) {
+        // A run refused for its user was already killed: replaying the start would run the command again.
+        if (!refused && !reauthAttempted && (await session.reauthOnUnauthenticated(err))) {
           reauthAttempted = true;
           activeOutbound.close();
           if (abandonedOnce) return;
@@ -275,6 +299,8 @@ export function run(_session: Session, _argv: string[], _options?: ProcessRunOpt
   // `pid`. Subsequent `await proc.pid` callers still observe the rejection.
   pid.catch(() => {});
 
+  let refusedStopTimer: ReturnType<typeof setTimeout> | undefined;
+  const refusal = () => new CapabilityUnavailableError("run", `${RUN_AS_USER_UNSUPPORTED}; the command was stopped`);
   const result = (async (): Promise<ProcessRunResult> => {
     try {
       for await (const frame of responses) {
@@ -284,15 +310,27 @@ export function run(_session: Session, _argv: string[], _options?: ProcessRunOpt
             break;
           case "started":
             receivedStarted = true;
+            // A host that predates user ignores it and runs as the session user: kill the run and wait a bounded
+            // time for its exit, so stopping it does not rest on the stream teardown alone.
+            if (options?.user && frame.payload.value.user !== options.user) {
+              refused = true;
+              outbound.push(
+                create(RunRequestSchema, { payload: { case: "signal", value: { signal: RunSignal_Sig.KILL } } }),
+              );
+              outbound.close();
+              refusedStopTimer = setTimeout(() => rpcAbort.abort(), REFUSED_RUN_STOP_TIMEOUT_MS);
+              break;
+            }
             resolvePid(Number(frame.payload.value.pid));
             break;
           case "stdout":
-            await stdout.push(frame.payload.value);
+            if (!refused) await stdout.push(frame.payload.value);
             break;
           case "stderr":
-            await stderr.push(frame.payload.value);
+            if (!refused) await stderr.push(frame.payload.value);
             break;
           case "exit": {
+            if (refused) throw refusal();
             const exit = frame.payload.value;
             traceRunTiming(session.id, runStartedAt, "exit_response");
             if (exit.reason.startsWith("first_frame_timeout")) {
@@ -322,8 +360,10 @@ export function run(_session: Session, _argv: string[], _options?: ProcessRunOpt
           }
         }
       }
+      if (refused) throw refusal();
       throw new Error("sandbox run stream closed before exit");
     } catch (err) {
+      if (refused && !(err instanceof CapabilityUnavailableError)) err = refusal();
       if (isDataPlaneEdgeNotReady(err)) {
         err = dataPlaneNotReadyError(err);
       }
@@ -337,6 +377,7 @@ export function run(_session: Session, _argv: string[], _options?: ProcessRunOpt
       stderr.fail(err);
       throw err;
     } finally {
+      clearTimeout(refusedStopTimer);
       outbound.close();
       rpcAbort.abort();
     }

@@ -15,10 +15,12 @@ import {
 } from "./data-plane.js";
 import { dial, type DialOptions, type DialStream } from "./dial.js";
 import {
+  CapabilityUnavailableError,
   CommandTimeoutError,
   DataPlaneNotReadyError,
   dataPlaneNotReadyError,
   ensureFullWrite,
+  FILE_USER_UNSUPPORTED,
   FileTooLargeError,
   ForkFailedError,
   InvalidArgumentError,
@@ -30,6 +32,7 @@ import {
   PauseFailedError,
   ResumeFailedError,
   ResumeWaitTimeoutError,
+  RUN_AS_USER_UNSUPPORTED,
   SessionNotFoundError,
   SessionTerminatedError,
   TemplateRuntimeFailedError,
@@ -48,6 +51,7 @@ import {
   writeFileParallel,
   writeFileStream,
   type FileInfo,
+  type FileUserOptions,
   type ListOptions as FsListOptions,
   type ReadStreamOptions,
   type WriteStreamOptions,
@@ -209,9 +213,9 @@ export interface SessionHandle {
 export interface SessionFs {
   readStream(path: string, options?: ReadStreamOptions): Promise<ReadableStream<Uint8Array>>;
   writeStream(path: string, data: ReadableStream<Uint8Array>, options?: WriteStreamOptions): Promise<void>;
-  stat(path: string): Promise<FileInfo>;
-  mkdir(path: string): Promise<void>;
-  remove(path: string): Promise<void>;
+  stat(path: string, options?: FileUserOptions): Promise<FileInfo>;
+  mkdir(path: string, options?: FileUserOptions): Promise<void>;
+  remove(path: string, options?: FileUserOptions): Promise<void>;
   list(path: string, options?: FsListOptions): Promise<FileInfo[]>;
 }
 
@@ -275,9 +279,13 @@ const MAX_UNARY_FILE_BYTES = 32 * 1024 * 1024;
 
 // largeWriteTarget returns the mode a large write keeps, an existing file's permission bits as unary WriteFile does,
 // and whether the server accepts parallel write parts.
-export async function largeWriteTarget(session: Session, path: string): Promise<{ mode: number; parallel: boolean }> {
+export async function largeWriteTarget(
+  session: Session,
+  path: string,
+  user = "",
+): Promise<{ mode: number; parallel: boolean }> {
   try {
-    const request = create(StatRequestSchema, { sessionId: session.id, path });
+    const request = create(StatRequestSchema, { sessionId: session.id, path, user });
     const dataPlane = await session.requireDataPlane();
     const stat = (await dataPlane.stat(create(SandboxSessionDataPlaneServiceStatRequestSchema, { request }))).response;
     const mode = !stat?.exists || stat.isDir ? 0o644 : stat.mode & 0o777;
@@ -342,6 +350,9 @@ export class Session implements SessionHandle, AsyncDisposable {
   private dataPlaneEndpoint = "";
   private dataPlaneWarmStarted = false;
   private dataPlaneCredential?: DataPlaneCredentialManager;
+  // The current credential's word that the session's host honours a named exec user.
+  private runAsUserSupported = false;
+  private fileUserSupported = false;
   private dataPlaneClient?: Client<typeof SandboxSessionDataPlaneService>;
   private dataPlaneLaneClients: Client<typeof SandboxSessionDataPlaneService>[] = [];
   // Set once this sandbox has refused a parallel write, so later large writes go straight to one stream.
@@ -429,9 +440,9 @@ export class Session implements SessionHandle, AsyncDisposable {
     this.fs = {
       readStream: (path, options) => readFileStream(this, path, options),
       writeStream: (path, data, options) => writeFileStream(this, path, data, options),
-      stat: (path) => statFs(this, path),
-      mkdir: (path) => mkdirFs(this, path),
-      remove: (path) => removeFs(this, path),
+      stat: (path, options) => statFs(this, path, options),
+      mkdir: (path, options) => mkdirFs(this, path, options),
+      remove: (path, options) => removeFs(this, path, options),
       list: (path, options) => listFs(this, path, options),
     };
   }
@@ -586,6 +597,10 @@ export class Session implements SessionHandle, AsyncDisposable {
   }
 
   private configureDataPlane(dataPlane?: DataPlaneConfig, endpointFromHint = false): void {
+    if (dataPlane?.credential) {
+      this.runAsUserSupported = dataPlane.credential.runAsUserSupported;
+      this.fileUserSupported = dataPlane.credential.fileUserSupported;
+    }
     const endpoint = dataPlane?.endpoint?.trim();
     if (!endpoint) return;
     // A terminated session must not acquire a transport or a renewal loop,
@@ -634,6 +649,8 @@ export class Session implements SessionHandle, AsyncDisposable {
     if (this.dataPlaneClosed) return;
     const resolved = endpoint?.trim();
     if (credential) {
+      this.runAsUserSupported = credential.runAsUserSupported;
+      this.fileUserSupported = credential.fileUserSupported;
       // A credential that arrives without an endpoint belongs to the endpoint
       // already in force; one that arrives with an endpoint is bound to it by
       // configureDataPlane below.
@@ -659,6 +676,30 @@ export class Session implements SessionHandle, AsyncDisposable {
     if (this.dataPlaneWarmStarted || !this.dataPlaneClient) return;
     this.dataPlaneWarmStarted = true;
     void warmDataPlaneConnection(this.dataPlaneClient).catch(() => {});
+  }
+
+  /**
+   * Refuses a named exec user before anything runs when the session's host would ignore it and run the command as
+   * the session user. A credential minted before the session was placed says no, so it renews once before refusing.
+   */
+  async requireRunAsUser(): Promise<void> {
+    await this.requireHostSupport(() => this.runAsUserSupported, "run", RUN_AS_USER_UNSUPPORTED);
+  }
+
+  /** Refuses a file call that names a user when the session's host would act on it as the session user. */
+  async requireFileUser(user: string | undefined): Promise<void> {
+    if (!user) return;
+    await this.requireHostSupport(() => this.fileUserSupported, "file", FILE_USER_UNSUPPORTED);
+  }
+
+  private async requireHostSupport(supported: () => boolean, primitive: string, message: string): Promise<void> {
+    if (this.dataPlaneClosed) throw new Error("sandbox: session handle closed or released");
+    if (supported()) return;
+    await this.renewDataPlaneCredential();
+    if (this.dataPlaneClosed) throw new Error("sandbox: session handle closed or released");
+    if (!supported()) {
+      throw new CapabilityUnavailableError(primitive, message);
+    }
   }
 
   async renewDataPlaneCredential(): Promise<boolean> {
@@ -752,6 +793,8 @@ export class Session implements SessionHandle, AsyncDisposable {
       cwd: options?.cwd,
       env: options?.env,
       withSecrets: options?.withSecrets,
+      user: options?.user,
+      privileged: options?.privileged,
       stdin: undefined,
       timeoutMs: options?.timeoutMs,
       signal: options?.signal,
@@ -795,6 +838,8 @@ export class Session implements SessionHandle, AsyncDisposable {
       cwd: options?.cwd,
       env: options?.env,
       withSecrets: options?.withSecrets,
+      user: options?.user,
+      privileged: options?.privileged,
       timeoutMs: options?.timeoutMs,
       signal: options?.signal,
       // The stream keeps its own capped copy for the result, so the run must not retain every chunk.
@@ -821,16 +866,16 @@ export class Session implements SessionHandle, AsyncDisposable {
     return writeFileStream(this, path, data, options);
   }
 
-  stat(path: string): Promise<FileInfo> {
-    return statFs(this, path);
+  stat(path: string, options?: FileUserOptions): Promise<FileInfo> {
+    return statFs(this, path, options);
   }
 
-  mkdir(path: string): Promise<void> {
-    return mkdirFs(this, path);
+  mkdir(path: string, options?: FileUserOptions): Promise<void> {
+    return mkdirFs(this, path, options);
   }
 
-  remove(path: string): Promise<void> {
-    return removeFs(this, path);
+  remove(path: string, options?: FileUserOptions): Promise<void> {
+    return removeFs(this, path, options);
   }
 
   list(path: string, options?: FsListOptions): Promise<FileInfo[]> {
@@ -860,23 +905,28 @@ export class Session implements SessionHandle, AsyncDisposable {
     return exposeHostPortResilient(this, hostAddr, options);
   }
 
-  async writeFile(path: string, data: Uint8Array | string): Promise<void> {
+  /** `user` names the guest account the write acts as, such as "root"; omitted uses the session's default user. */
+  async writeFile(path: string, data: Uint8Array | string, options?: FileUserOptions): Promise<void> {
     const content = typeof data === "string" ? new TextEncoder().encode(data) : data;
+    const user = options?.user ?? "";
+    if (user) await this.requireFileUser(user);
     if (content.byteLength > MAX_UNARY_FILE_BYTES) {
-      const { mode, parallel } = await largeWriteTarget(this, path);
+      const { mode, parallel } = await largeWriteTarget(this, path, user);
       // Only a server that advertises parts may get them: an older one writes each part as the whole file.
-      if (parallel && !this.parallelWritesUnavailable) {
+      // Parallel parts do not carry a user yet, so a named user streams the file in one piece.
+      if (parallel && !this.parallelWritesUnavailable && !user) {
         const outcome = await writeFileParallel(this, path, content, mode);
         if (outcome === "written") return;
         if (outcome === "unsupported") this.parallelWritesUnavailable = true;
       }
-      return writeFileStream(this, path, chunkedSource(content), { mode });
+      return writeFileStream(this, path, chunkedSource(content), { mode, user });
     }
     try {
       const request = create(WriteFileRequestSchema, {
         sessionId: this.id,
         path,
         content,
+        user,
       });
       const dataPlane = await this.requireDataPlane();
       const resp = await dataPlane.writeFile(create(SandboxSessionDataPlaneServiceWriteFileRequestSchema, { request }));
@@ -886,9 +936,12 @@ export class Session implements SessionHandle, AsyncDisposable {
     }
   }
 
-  async readFile(path: string): Promise<Uint8Array> {
+  /** `user` names the guest account the read acts as, such as "root"; omitted uses the session's default user. */
+  async readFile(path: string, options?: FileUserOptions): Promise<Uint8Array> {
+    const user = options?.user ?? "";
+    if (user) await this.requireFileUser(user);
     try {
-      const request = create(ReadFileRequestSchema, { sessionId: this.id, path });
+      const request = create(ReadFileRequestSchema, { sessionId: this.id, path, user });
       const dataPlane = await this.requireDataPlane();
       const resp = (await dataPlane.readFile(create(SandboxSessionDataPlaneServiceReadFileRequestSchema, { request })))
         .response!;
@@ -897,14 +950,14 @@ export class Session implements SessionHandle, AsyncDisposable {
       const mapped = mapError(err);
       if (!(mapped instanceof FileTooLargeError)) throw mapped;
       const size = Number(mapped.sizeBytes);
-      if (parallelReadSizeOk(size)) {
+      if (parallelReadSizeOk(size) && !user) {
         const content = await readFileParallel(this, path, size);
         if (content) return content;
       }
     }
     const chunks: Uint8Array[] = [];
     let total = 0;
-    const reader = (await readFileStream(this, path)).getReader();
+    const reader = (await readFileStream(this, path, { user })).getReader();
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;

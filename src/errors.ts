@@ -262,6 +262,10 @@ export function ensureFullWrite(path: string, sent: bigint, written: bigint | un
   }
 }
 
+/** A host that would ignore a named exec user and run the command as the session user. */
+export const RUN_AS_USER_UNSUPPORTED = "this sandbox's host does not support running commands as a user";
+export const FILE_USER_UNSUPPORTED = "this sandbox's host does not support file calls as a user";
+
 export class CapabilityUnavailableError extends SandboxError {
   name = "CapabilityUnavailableError";
 
