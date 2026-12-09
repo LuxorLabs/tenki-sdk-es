@@ -1,12 +1,23 @@
 import { timestampDate } from "@bufbuild/protobuf/wkt";
 
-import { SnapshotFailedError, SnapshotNotDurableError, SnapshotNotFoundError } from "./errors.js";
+import {
+  DEFAULT_SNAPSHOT_CREATE_TIMEOUT_MS,
+  SNAPSHOT_NOT_FOUND_GRACE_MS,
+  snapshotReadyPollDelayMs,
+} from "./constants.js";
+import {
+  SnapshotFailedError,
+  SnapshotNotDurableError,
+  SnapshotNotFoundError,
+  SnapshotWaitTimeoutError,
+} from "./errors.js";
 import type { Snapshot as ProtoSnapshot } from "./internal/proto/tenki/sandbox/v1/sandbox_pb.js";
 import {
   SnapshotDurabilityState as ProtoSnapshotDurabilityState,
   SnapshotState as ProtoSnapshotState,
   SnapshotType as ProtoSnapshotType,
 } from "./internal/proto/tenki/sandbox/v1/sandbox_pb.js";
+import { sleep } from "./sleep.js";
 
 export type SnapshotState = "UNSPECIFIED" | "CREATING" | "READY" | "FAILED" | "DELETING" | "DELETED";
 /** LOCAL_READY: on the host that took it. DURABLE_CEPH: on shared cluster storage. DURABLE: uploaded to object storage. */
@@ -112,6 +123,39 @@ export function snapshotIsReady(state: SnapshotState): boolean {
 
 export function snapshotIsTerminal(state: SnapshotState): boolean {
   return state === "FAILED" || state === "DELETED";
+}
+
+/** Polls getSnapshot until the snapshot is READY; shared by TenkiSandbox.waitSnapshotReady and Session.snapshot. */
+export async function pollSnapshotReady(
+  getSnapshot: (snapshotId: string) => Promise<Snapshot>,
+  snapshotId: string,
+  timeoutMs?: number,
+  signal?: AbortSignal,
+): Promise<Snapshot> {
+  const started = Date.now();
+  const deadline = started + (timeoutMs ?? DEFAULT_SNAPSHOT_CREATE_TIMEOUT_MS);
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    const snap = await getSnapshot(snapshotId).catch((err: unknown) => {
+      const retryable = err instanceof SnapshotNotFoundError && Date.now() - started < SNAPSHOT_NOT_FOUND_GRACE_MS;
+      if (!retryable) throw err;
+      return undefined;
+    });
+    if (snap && snapshotIsReady(snap.state)) return snap;
+    if (snap?.state === "FAILED") {
+      const reason = snap.failureReason ? `: ${snap.failureReason}` : "";
+      throw new SnapshotFailedError(`snapshot entered terminal state: FAILED${reason}`, {
+        failureReason: snap.failureReason,
+      });
+    }
+    if (snap && snapshotIsTerminal(snap.state)) {
+      throw new Error(`snapshot entered terminal state: ${snap.state}`);
+    }
+    await sleep(snapshotReadyPollDelayMs(Date.now() - started), signal);
+  }
+  throw new SnapshotWaitTimeoutError(
+    `timeout waiting for snapshot ${snapshotId} to become ready; it is still being created, call waitSnapshotReady("${snapshotId}") to keep waiting`,
+  );
 }
 
 export function snapshotTypeFromProto(type: ProtoSnapshotType): SnapshotType {

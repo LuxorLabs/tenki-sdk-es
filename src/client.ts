@@ -20,7 +20,6 @@ import {
   pollBackoffMs,
   SNAPSHOT_DURABLE_POLL_INTERVAL_MS,
   SNAPSHOT_NOT_FOUND_GRACE_MS,
-  snapshotReadyPollDelayMs,
 } from "./constants.js";
 import type { SessionCost, SessionCostBatch } from "./cost.js";
 import { sessionCostBatchFromProto, sessionCostFromProto } from "./cost.js";
@@ -38,7 +37,6 @@ import {
   InvalidTemplateSpecError,
   mapError,
   SessionTerminatedError,
-  SnapshotFailedError,
   SnapshotNotFoundError,
   SnapshotWaitTimeoutError,
   TemplateBuildFailedError,
@@ -180,8 +178,9 @@ import {
 import { validateCreateResources, validateTemplateResources } from "./resources.js";
 import { secretFileToProto, validSecretFiles } from "./secret-files.js";
 import { egressHttpRuleToProto, isReady, isTerminal, Session } from "./session.js";
+import { sleep } from "./sleep.js";
 import type { Snapshot, SnapshotDownloadURL } from "./snapshot.js";
-import { snapshotFromProto, snapshotIsDurable, snapshotIsReady, snapshotIsTerminal } from "./snapshot.js";
+import { pollSnapshotReady, snapshotFromProto, snapshotIsDurable } from "./snapshot.js";
 import type { SSHCert } from "./ssh-cert.js";
 import { issueSandboxSSHCert } from "./ssh-cert.js";
 import type { SSHConnection, SSHConnectOptions } from "./ssh.js";
@@ -935,30 +934,7 @@ export class TenkiSandbox implements AsyncDisposable {
   }
 
   async waitSnapshotReady(snapshotId: string, timeoutMs?: number, signal?: AbortSignal): Promise<Snapshot> {
-    const started = Date.now();
-    const deadline = started + (timeoutMs ?? DEFAULT_SNAPSHOT_CREATE_TIMEOUT_MS);
-    while (Date.now() < deadline) {
-      signal?.throwIfAborted();
-      const snap = await this.getSnapshot(snapshotId).catch((err: unknown) => {
-        const retryable = err instanceof SnapshotNotFoundError && Date.now() - started < SNAPSHOT_NOT_FOUND_GRACE_MS;
-        if (!retryable) throw err;
-        return undefined;
-      });
-      if (snap && snapshotIsReady(snap.state)) return snap;
-      if (snap?.state === "FAILED") {
-        const reason = snap.failureReason ? `: ${snap.failureReason}` : "";
-        throw new SnapshotFailedError(`snapshot entered terminal state: FAILED${reason}`, {
-          failureReason: snap.failureReason,
-        });
-      }
-      if (snap && snapshotIsTerminal(snap.state)) {
-        throw new Error(`snapshot entered terminal state: ${snap.state}`);
-      }
-      await sleep(snapshotReadyPollDelayMs(Date.now() - started), signal);
-    }
-    throw new SnapshotWaitTimeoutError(
-      `timeout waiting for snapshot ${snapshotId} to become ready; it is still being created, call waitSnapshotReady("${snapshotId}") to keep waiting`,
-    );
+    return pollSnapshotReady((id) => this.getSnapshot(id), snapshotId, timeoutMs, signal);
   }
 
   /** Resolves once the snapshot's upload to durable storage is complete; a registry publish needs that. */
@@ -1892,24 +1868,6 @@ function stripRegistryTag(value: string): string {
   const colon = value.lastIndexOf(":");
   if (slash >= 0 && colon > slash) return value.slice(0, colon);
   return value;
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason);
-      return;
-    }
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        reject(signal.reason);
-      },
-      { once: true },
-    );
-  });
 }
 
 /** Luxor Sandbox client; the same class as {@link TenkiSandbox}. */

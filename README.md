@@ -588,6 +588,14 @@ const snapshot = await sandbox.createSnapshotAndWait(session.id, {
 const restored = await sandbox.create({ snapshotId: snapshot.id });
 ```
 
+`session.snapshot()` is the same call from the session, with no session ID to pass. It resolves once the snapshot is `READY`.
+With `{ wait: false }` it returns as soon as the create is accepted, while the snapshot is still `CREATING`.
+`waitTimeoutMs` (5 minutes by default) and `signal` bound or cancel the wait; neither cancels a snapshot that was already accepted.
+
+```typescript
+const snapshot = await session.snapshot({ name: "after-setup" });
+```
+
 ### Forking a session
 
 `session.fork()` snapshots a running session and starts new sessions that continue from its memory and disk while the source keeps running.

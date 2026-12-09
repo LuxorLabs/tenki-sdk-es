@@ -161,6 +161,7 @@ export type {
   CreateSnapshotOptions,
   UpdateSessionOptions,
   ForkOptions,
+  SessionSnapshotOptions,
   UpdateSnapshotOptions,
   CreateVolumeOptions,
   UpdateVolumeOptions,

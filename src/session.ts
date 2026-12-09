@@ -67,6 +67,7 @@ import {
   AttachStorageMountRequestSchema,
   AttachVolumeRequestSchema,
   CreateSessionCredentialRequestSchema,
+  CreateSnapshotRequestSchema,
   DataPlaneRouteStatus,
   DetachStorageMountRequestSchema,
   DetachVolumeRequestSchema,
@@ -77,6 +78,7 @@ import {
   GetSessionCostRequestSchema,
   GetSessionMetricsRequestSchema,
   GetSessionRequestSchema,
+  GetSnapshotRequestSchema,
   GitOperationRequestSchema,
   ListExposedPortsRequestSchema,
   ListStorageMountsRequestSchema,
@@ -119,6 +121,7 @@ import type {
   ForkOptions,
   Output,
   SecretsRefresh,
+  SessionSnapshotOptions,
   UpdateSessionOptions,
   VolumeMountConfig,
 } from "./options.js";
@@ -127,7 +130,8 @@ import { normalizeArgv, run, type ProcessRunHandle, type ProcessRunOptions } fro
 import { sleepReadyBackoff } from "./ready-backoff.js";
 import { isRetryableWaitPollError, isRetryableWaitStreamError, WaitStreamEndedError } from "./refused-stream.js";
 import type { CommandStatus, ExecResult } from "./result.js";
-import { snapshotFromProto, type Snapshot } from "./snapshot.js";
+import { sleep } from "./sleep.js";
+import { pollSnapshotReady, snapshotFromProto, type Snapshot } from "./snapshot.js";
 import { connectSSH, type SSHConnection, type SSHConnectOptions } from "./ssh.js";
 import {
   storageMountFromProto,
@@ -1536,6 +1540,38 @@ export class Session implements SessionHandle, AsyncDisposable {
     }
   }
 
+  /** Snapshot this session and, unless wait is false, resolve once the snapshot is READY. */
+  async snapshot(options?: SessionSnapshotOptions): Promise<Snapshot> {
+    const wait = options?.wait ?? true;
+    const signal = options?.signal;
+    signal?.throwIfAborted();
+    // Always submit asynchronously so a slow capture cannot outlive a gateway timeout.
+    const req = create(CreateSnapshotRequestSchema, { sessionId: this.id, async: true });
+    if (options?.name?.trim()) req.name = options.name.trim();
+    let created: Snapshot;
+    try {
+      created = snapshotFromProto((await this.rpcClient.createSnapshot(req, { signal })).snapshot!);
+    } catch (err) {
+      signal?.throwIfAborted();
+      throw mapError(err);
+    }
+    if (!wait) return created;
+    return pollSnapshotReady(
+      async (snapshotId) => {
+        try {
+          const resp = await this.rpcClient.getSnapshot(create(GetSnapshotRequestSchema, { snapshotId }), { signal });
+          return snapshotFromProto(resp.snapshot!);
+        } catch (err) {
+          signal?.throwIfAborted();
+          throw mapError(err);
+        }
+      },
+      created.id,
+      options?.waitTimeoutMs,
+      signal,
+    );
+  }
+
   /**
    * Snapshot this RUNNING session and start children that continue from its
    * memory and disk while it keeps running. Each child carries
@@ -1818,22 +1854,4 @@ function concatUint8Arrays(arrays: Uint8Array[]): Uint8Array {
 
 function normalizeTags(tags: string[]): string[] {
   return tags.map((tag) => tag.trim().toLowerCase()).filter((tag) => tag.length > 0);
-}
-
-function sleep(ms: number, signal?: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason);
-      return;
-    }
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener(
-      "abort",
-      () => {
-        clearTimeout(timer);
-        reject(signal.reason);
-      },
-      { once: true },
-    );
-  });
 }

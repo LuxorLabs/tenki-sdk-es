@@ -207,6 +207,14 @@ export interface CreateSnapshotOptions {
   async?: boolean;
 }
 
+export interface SessionSnapshotOptions {
+  name?: string;
+  /** Resolve once the snapshot is READY (default true); false returns it once the create is accepted, still CREATING. */
+  wait?: boolean;
+  waitTimeoutMs?: number;
+  signal?: AbortSignal;
+}
+
 export interface UpdateSessionOptions {
   name?: string;
   tags?: string[];
