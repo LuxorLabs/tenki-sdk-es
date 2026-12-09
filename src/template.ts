@@ -76,6 +76,8 @@ export interface TemplateBuildStepReference {
   kind: string;
   name?: string;
   label: string;
+  /** The user a run step ran as; omitted for the image's account. */
+  user?: string;
 }
 
 interface TemplateBuildEventBase {
@@ -116,6 +118,8 @@ export interface TemplateBuildProvenance {
   requestedGitRef?: string;
   resolvedGitCommitSha?: string;
   buildSecretKeys?: string[];
+  /** The default user the build recorded for sessions from its image. */
+  defaultUser?: string;
 }
 
 export interface TemplateBuildFailure {
@@ -194,6 +198,7 @@ export function templateBuildFromProto(proto: ProtoTemplateBuild | undefined): T
           requestedGitRef: proto.provenance.requestedGitRef,
           resolvedGitCommitSha: proto.provenance.resolvedGitCommitSha,
           buildSecretKeys: [...proto.provenance.buildSecretKeys],
+          defaultUser: proto.provenance.defaultUser || undefined,
         }
       : undefined,
     failure: proto.failure
@@ -224,7 +229,9 @@ function templateImageFromProto(
 function templateBuildStepFromProto(
   step: ProtoTemplateBuildStepReference | undefined,
 ): TemplateBuildStepReference | undefined {
-  return step ? { index: step.index, kind: step.kind, name: step.name, label: step.label } : undefined;
+  return step
+    ? { index: step.index, kind: step.kind, name: step.name, label: step.label, user: step.user || undefined }
+    : undefined;
 }
 
 function templateBuildEventFromProto(event: ProtoTemplateBuildEvent): TemplateBuildEvent[] {

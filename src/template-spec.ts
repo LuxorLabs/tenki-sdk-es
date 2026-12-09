@@ -44,6 +44,15 @@ export const TEMPLATE_SPEC_VERSION = "tenki.template.v1";
 /** Successor of TEMPLATE_SPEC_VERSION; accepted once enabled for the environment and defaults workdir to /home/sandbox. */
 export const TEMPLATE_SPEC_VERSION_LUXOR = "luxor.template.v1";
 
+/** A passwd account name or a numeric uid. */
+const TEMPLATE_USER_RE = /^[a-z_][a-z0-9_-]*$|^(0|[1-9][0-9]*)$/;
+
+/** An account name, or a uid the guest-agent resolves (at most 2147483647), in at most 32 characters. */
+function validTemplateUser(user: string): boolean {
+  if (user.length > 32 || !TEMPLATE_USER_RE.test(user)) return false;
+  return !/^[0-9]/.test(user) || Number(user) <= 2147483647;
+}
+
 /** Default readiness deadline applied when a shorthand check list omits one. */
 const DEFAULT_READY_TIMEOUT_SECONDS = 60;
 
@@ -69,6 +78,8 @@ export interface TemplateStepOptions {
 export interface TemplateRunOptions extends TemplateStepOptions {
   workdir?: string;
   timeoutSeconds?: number;
+  /** Runs the step as this user. Only "root" is accepted; omitted runs as the image's account. */
+  user?: string;
 }
 
 export interface TemplateWriteFileOptions extends TemplateStepOptions {
@@ -322,6 +333,17 @@ export class TemplateSpec {
     });
   }
 
+  /**
+   * Default user of sessions from this template, as a passwd name or a numeric uid. The build checks the account
+   * exists and is not root after the last step; create it in a step, for example
+   * `run("useradd -m user", { user: "root" })`. Other build steps keep running as the image's account.
+   */
+  user(user: string): TemplateSpec {
+    return this.update((p) => {
+      p.user = user;
+    });
+  }
+
   /** Persisted non-secret build environment, merged into any previous values. */
   buildEnv(env: Record<string, string>): TemplateSpec {
     return this.update((p) => {
@@ -468,6 +490,13 @@ export class TemplateSpec {
     }
 
     validatePath(p.workdir, "workdir", v, false, "workdir");
+    if (p.user !== "" && !validTemplateUser(p.user)) {
+      v.push({
+        field: "user",
+        message:
+          "user must be an account name or a uid without leading zeros (at most 2147483647), in at most 32 characters",
+      });
+    }
 
     if (p.context) {
       const git = p.context.source?.source.case === "git" ? p.context.source.source.value : undefined;
@@ -574,6 +603,7 @@ function runStep(init: { command?: string; argv?: string[] }, options?: Template
     argv: init.argv ?? [],
     workdir: options?.workdir ?? "",
     timeoutSeconds: options?.timeoutSeconds ?? 0,
+    user: options?.user ?? "",
   });
 }
 
@@ -711,6 +741,9 @@ function validateStep(step: TemplateStep, index: number, hasContext: boolean, v:
       validatePath(op.value.workdir, `${field}.workdir`, v, false, "workdir");
       if (op.value.timeoutSeconds < 0 || op.value.timeoutSeconds > 86400) {
         v.push({ field: `${field}.timeoutSeconds`, message: "timeout_seconds must be between 0 and 86400" });
+      }
+      if (op.value.user !== "" && op.value.user !== "root") {
+        v.push({ field: `${field}.user`, message: 'run steps accept only user "root"' });
       }
       return;
     case "copy":
