@@ -188,6 +188,10 @@ A `LOCAL_READY` pause snapshot resumes on the host that captured it.
 `DURABLE_CEPH` snapshots can resume on a capability-matched host in the same datacenter while R2 replication continues.
 `DURABLE` snapshots are portable to eligible hosts.
 
+`snapshot.durabilityState` reports which of these a snapshot has reached.
+`sandbox.waitForSnapshotDurable(snapshotId)` resolves once it is `DURABLE`.
+It throws `SnapshotNotDurableError` if the upload ends without getting there, and `SnapshotFailedError` if the snapshot itself failed.
+
 ### Resume
 
 `resume()` resolves once the session is `RUNNING`, so the next call can use it right away.
