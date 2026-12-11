@@ -30,7 +30,7 @@ export function validSecretFiles(files: ProtoFile[], count: number): boolean {
     if (
       new TextEncoder().encode(file.path).length > 4096 ||
       /[\x00-\x1f]/.test(file.path) ||
-      !/^\/(home\/tenki|home\/sandbox|workspace|app)\/.+/.test(file.path) ||
+      !/^\/(home\/tenki|home\/sandbox|workspace|app)\/.+/s.test(file.path) ||
       file.path
         .split("/")
         .slice(1)
@@ -49,7 +49,7 @@ export function validSecretFiles(files: ProtoFile[], count: number): boolean {
     switch (file.format.case) {
       case "source":
         if (
-          !/^\/(home\/tenki|home\/sandbox|workspace|app)\/.+/.test(file.format.value) ||
+          !/^\/(home\/tenki|home\/sandbox|workspace|app)\/.+/s.test(file.format.value) ||
           file.format.value
             .split("/")
             .slice(1)

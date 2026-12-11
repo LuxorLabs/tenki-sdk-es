@@ -171,13 +171,16 @@ export function run(_session: Session, _argv: string[], _options?: ProcessRunOpt
       `privileged runs as root; set user to "root" or leave it empty, not "${options.user}"`,
     );
   }
+  if (options?.timeoutMs !== undefined && Number.isNaN(options.timeoutMs)) {
+    throw new InvalidArgumentError("timeoutMs must not be NaN");
+  }
   // protobuf-es puts a non-string straight onto the wire, so coerce here.
   const cmd = argv.map((part) => String(part));
 
   const runStartedAt = performance.now();
   traceRunTiming(session.id, runStartedAt, "called");
 
-  // Round up: flooring a sub-millisecond budget to 0 would mean unbounded.
+  // Floor to whole milliseconds, but never to 0: the guest reads 0 as unbounded.
   const timeoutMs = options?.timeoutMs && options.timeoutMs > 0 ? Math.max(1, Math.floor(options.timeoutMs)) : 0;
   const startRequest = create(RunRequestSchema, {
     payload: {

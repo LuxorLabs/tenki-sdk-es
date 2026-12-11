@@ -1,10 +1,12 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
+import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   CapabilityUnavailableError,
   DataPlaneNotReadyError,
+  InvalidArgumentError,
   PrimitiveTimeoutError,
   SessionTerminatedError,
   sessionTerminationCause,
@@ -16,6 +18,7 @@ import {
 } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
 import { run } from "../src/process.js";
 import { Session } from "../src/session.js";
+import { parityVectors } from "./parity-vectors.js";
 
 function sessionWithRunReason(reason: string): Session {
   const dataPlaneClient = {
@@ -266,31 +269,43 @@ function sessionWithRunExit(
 }
 
 describe("run() timeout budget", () => {
-  it("advertises the budget to the guest on the start frame", async () => {
+  async function wireTimeout(timeoutMs: number | undefined): Promise<unknown> {
     const { session, sent } = sessionWithRunExit({});
-    await run(session, ["sleep", "600"], { timeoutMs: 40 });
+    await run(session, ["sleep", "600"], timeoutMs === undefined ? undefined : { timeoutMs });
     await flush();
-
     const start = sent.find((frame) => frame.payload.case === "start");
-    expect(start?.payload.value).toMatchObject({ timeoutMs: 40 });
+    return (start?.payload.value as { timeoutMs?: number } | undefined)?.timeoutMs;
+  }
+
+  it.each(parityVectors.run_timeout_ms)("$name", async ({ timeout_ns, want }) => {
+    expect(await wireTimeout(timeout_ns === null ? undefined : timeout_ns / 1_000_000)).toBe(want);
   });
 
-  it("sends 0 when no budget is given, which the guest reads as unbounded", async () => {
+  it("When_budget_is_any_number_then_should_send_a_bounded_wire_value_that_never_loses_a_positive_budget", async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.double({ noNaN: true }), fc.double({ noNaN: true }), async (x, y) => {
+        const [a, b] = x <= y ? [x, y] : [y, x];
+        const [gotA, gotB] = [(await wireTimeout(a)) as number, (await wireTimeout(b)) as number];
+
+        expect(Number.isInteger(gotA) && gotA >= 0 && gotA <= 0xffff_ffff).toBe(true);
+        expect(gotA === 0).toBe(!(a > 0));
+        expect(gotA).toBeLessThanOrEqual(gotB);
+        if (a >= 1 && gotA < 0xffff_ffff) expect(gotA).toBeLessThanOrEqual(a);
+        if (gotA < 0xffff_ffff) expect(a - gotA).toBeLessThan(1);
+      }),
+    );
+  }, 30_000);
+
+  it("rejects NaN timeoutMs before starting the run", async () => {
     const { session, sent } = sessionWithRunExit({});
-    await run(session, ["sleep", "600"]);
+
+    expect(() => run(session, ["sleep", "600"], { timeoutMs: Number.NaN })).toThrow(InvalidArgumentError);
+    expect(() => run(session, ["sleep", "600"], { timeoutMs: Number.NaN })).toThrow("timeoutMs must not be NaN");
+    await expect(session.exec(["sleep", "600"], { timeoutMs: Number.NaN })).rejects.toThrow(InvalidArgumentError);
+    await expect(session.stream(["sleep", "600"], { timeoutMs: Number.NaN })).rejects.toThrow(InvalidArgumentError);
     await flush();
-
-    const start = sent.find((frame) => frame.payload.case === "start");
-    expect(start?.payload.value).toMatchObject({ timeoutMs: 0 });
-  });
-
-  it("rounds a sub-millisecond budget up so it never becomes unbounded", async () => {
-    const { session, sent } = sessionWithRunExit({});
-    await run(session, ["sleep", "600"], { timeoutMs: 0.4 });
-    await flush();
-
-    const start = sent.find((frame) => frame.payload.case === "start");
-    expect(start?.payload.value).toMatchObject({ timeoutMs: 1 });
+    expect(sent).toHaveLength(0);
+    expect((session as any).dataPlaneClient.run).not.toHaveBeenCalled();
   });
 
   it("surfaces a guest timeout as timedOut rather than rejecting", async () => {
