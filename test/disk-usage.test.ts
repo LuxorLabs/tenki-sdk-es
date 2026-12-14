@@ -1,5 +1,7 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
+import { Byte, GB, GiB, KB, KiB, MB, MiB, TB, TiB } from "../src/constants.js";
 import { diskUsedBytes, diskUsedPercent, isDiskExhausted } from "../src/disk.js";
 import type { DiskUsage } from "../src/disk.js";
 
@@ -87,5 +89,33 @@ describe("diskUsedBytes / diskUsedPercent", () => {
   it("guards an unknown disk", () => {
     expect(diskUsedBytes(undefined)).toBe(0);
     expect(diskUsedPercent(undefined)).toBe(0);
+  });
+});
+
+it("excludes reserved space from usage and usable capacity", () => {
+  fc.assert(
+    fc.property(fc.nat(), fc.integer({ min: 1, max: 2 ** 31 }), fc.nat(), (used, availableBytes, reserve) => {
+      const freeBytes = availableBytes + reserve;
+      const disk = { totalBytes: used + freeBytes, freeBytes, availableBytes, minAvailableBytes: 0 };
+      expect(diskUsedBytes(disk)).toBe(used);
+      expect(diskUsedPercent(disk)).toBeCloseTo((100 * used) / (used + availableBytes), 10);
+    }),
+  );
+});
+
+describe("size constants", () => {
+  it("decimal units", () => {
+    expect(Byte).toBe(1);
+    expect(KB).toBe(1_000);
+    expect(MB).toBe(1_000_000);
+    expect(GB).toBe(1_000_000_000);
+    expect(TB).toBe(1_000_000_000_000);
+  });
+
+  it("binary units", () => {
+    expect(KiB).toBe(1024);
+    expect(MiB).toBe(1024 * 1024);
+    expect(GiB).toBe(1024 * 1024 * 1024);
+    expect(TiB).toBe(1024 * 1024 * 1024 * 1024);
   });
 });

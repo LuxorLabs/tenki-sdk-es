@@ -1,8 +1,16 @@
 import { Code, ConnectError } from "@connectrpc/connect";
+import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { FileNotFoundError, IncompleteWriteError, mapError, mapWriteError, StreamClosedError } from "../src/errors.js";
-import { stat, writeFileStream } from "../src/fs.js";
+import {
+  ensureFullWrite,
+  FileNotFoundError,
+  IncompleteWriteError,
+  mapError,
+  mapWriteError,
+  StreamClosedError,
+} from "../src/errors.js";
+import { parallelRange, stat, writeFileStream } from "../src/fs.js";
 import type { WriteFileStreamRequest } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
 import { Session } from "../src/session.js";
 
@@ -249,4 +257,62 @@ describe("stat", () => {
     expect(info.size).toBe(5n);
     expect(info.isDir).toBe(false);
   });
+});
+
+it.each([
+  [0, 1, 0, 0, 0],
+  [7, 3, 0, 0, 3],
+  [7, 3, 2, 6, 7],
+  [2, 4, 3, 2, 2],
+])("partitions %i bytes over %i lanes at lane %i", (size, lanes, lane, offset, end) => {
+  expect(parallelRange(size, lanes, lane)).toEqual({ offset, end });
+});
+it("covers every byte exactly once across lanes", () => {
+  fc.assert(
+    fc.property(fc.integer({ min: 1, max: 2 ** 30 }), fc.integer({ min: 1, max: 8 }), (size, lanes) => {
+      let next = 0;
+      for (let i = 0; i < lanes; i++) {
+        const { offset, end } = parallelRange(size, lanes, i);
+        expect(offset).toBe(next);
+        expect(end).toBeGreaterThanOrEqual(Math.min(size, next + 1));
+        expect(end).toBeLessThanOrEqual(size);
+        next = end;
+      }
+      expect(next).toBe(size);
+    }),
+  );
+});
+it("accepts exactly the number of bytes sent", () => {
+  fc.assert(
+    fc.property(fc.bigInt({ min: 0n, max: 2n ** 40n }), fc.bigInt({ min: -10n, max: 10n }), (sent, delta) => {
+      const check = () => ensureFullWrite("out", sent, sent + delta);
+      if (delta === 0n) expect(check).not.toThrow();
+      else expect(check).toThrow(IncompleteWriteError);
+    }),
+  );
+});
+
+it("reassembles UTF-8 bytes split inside code points", async () => {
+  await fc.assert(
+    fc.asyncProperty(fc.string({ unit: "grapheme" }), fc.integer({ min: 1, max: 8 }), async (text, width) => {
+      const data = Buffer.from(text);
+      const received: number[] = [];
+      const session = makeSession({
+        async writeFileStream(requests: AsyncIterable<{ frame?: WriteFileStreamRequest }>) {
+          for await (const { frame } of requests) {
+            if (frame?.payload.case === "data") received.push(...frame.payload.value);
+          }
+          return { response: { bytesWritten: BigInt(received.length) } };
+        },
+      });
+      const source = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let i = 0; i < data.length; i += width) controller.enqueue(data.subarray(i, i + width));
+          controller.close();
+        },
+      });
+      await writeFileStream(session, "/w/f", source);
+      expect(Buffer.from(received).toString()).toBe(text);
+    }),
+  );
 });

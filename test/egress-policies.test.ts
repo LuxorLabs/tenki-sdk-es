@@ -1,9 +1,11 @@
 import { create } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
+import fc from "fast-check";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TenkiSandbox } from "../src/client.js";
+import { egressPolicySpecToProto, publicEgressAcknowledged } from "../src/egress-policies.js";
 import {
   EgressPolicyNotFoundError,
   SessionExpiredError,
@@ -20,6 +22,7 @@ import {
   PublicEgressSchema,
   UpdateEgressPolicyResponseSchema,
 } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
+import { egressPolicyFromProto } from "../src/session.js";
 
 const connectMock = vi.hoisted(() => ({
   createClient: vi.fn(),
@@ -218,4 +221,37 @@ describe("egress policy CRUD", () => {
     ).rejects.toThrow("only one of");
     expect(createEgressPolicy).not.toHaveBeenCalled();
   });
+});
+
+describe("public egress restrictions", () => {
+  it("preserves absence separately from deny-all", () => {
+    expect(egressPolicySpecToProto({}).publicEgress).toBeUndefined();
+    const denied = egressPolicySpecToProto({ publicEgress: {} });
+    expect(denied.publicEgress?.tcpPorts).toEqual([]);
+    expect(egressPolicyFromProto(denied).publicEgress).toEqual({ tcpPorts: [], udpPorts: [] });
+  });
+  it("rejects missing or wider server acknowledgements", () => {
+    const requested = { tcpPorts: [80, 443], udpPorts: [] };
+    expect(publicEgressAcknowledged(requested, undefined)).toBe(false);
+    expect(publicEgressAcknowledged(requested, { tcpPorts: [22], udpPorts: [] })).toBe(false);
+    expect(publicEgressAcknowledged(requested, { tcpPorts: [443], udpPorts: [] })).toBe(true);
+    expect(publicEgressAcknowledged(undefined, undefined)).toBe(true);
+  });
+});
+
+it("accepts exactly protocol-wise subsets", () => {
+  const ports = fc.array(fc.integer({ min: 1, max: 8 }));
+  const policy = fc.record({ tcpPorts: ports, udpPorts: ports });
+  fc.assert(
+    fc.property(policy, policy, (requested, actual) => {
+      const allowed = new Set([
+        ...requested.tcpPorts.map((p) => "tcp" + p),
+        ...requested.udpPorts.map((p) => "udp" + p),
+      ]);
+      const expected = [...actual.tcpPorts.map((p) => "tcp" + p), ...actual.udpPorts.map((p) => "udp" + p)].every((p) =>
+        allowed.has(p),
+      );
+      expect(publicEgressAcknowledged(requested, actual)).toBe(expected);
+    }),
+  );
 });

@@ -2,6 +2,7 @@ import { create, fromBinary, isFieldSet, toBinary } from "@bufbuild/protobuf";
 import { describe, expect, it } from "vitest";
 
 import {
+  VolumeState as ProtoVolumeState,
   StorageAccess,
   StorageAuthMethod,
   StorageMountSchema,
@@ -13,6 +14,7 @@ import {
   storageMountFromProto,
   storageMountSpecToProto,
 } from "../src/storage.js";
+import { volumeIsReady, volumeStateFromProto } from "../src/volume.js";
 
 describe("storage mount wire contract", () => {
   it("names a connection by id before name and leaves access unset for the connection default", () => {
@@ -78,5 +80,12 @@ describe("storage mount wire contract", () => {
   it("maps auth methods by name", () => {
     expect(storageAuthMethodToProto("AWS_OIDC_ROLE")).toBe(StorageAuthMethod.AWS_OIDC_ROLE);
     expect(storageAuthMethodToProto("R2_TEMPORARY")).toBe(StorageAuthMethod.R2_TEMPORARY);
+  });
+});
+
+describe("volume state", () => {
+  it("maps IN_USE without treating it as ready", () => {
+    expect(volumeStateFromProto(ProtoVolumeState.IN_USE)).toBe("IN_USE");
+    expect(volumeIsReady("IN_USE")).toBe(false);
   });
 });

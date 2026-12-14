@@ -1,7 +1,9 @@
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { InvalidTemplateSpecError } from "../src/errors.js";
 import { TEMPLATE_SPEC_VERSION, TEMPLATE_SPEC_VERSION_LUXOR, TemplateSpec } from "../src/template-spec.js";
+import { parityVectors } from "./parity-vectors.js";
 
 describe("TemplateSpec", () => {
   it("defaults to the sandbox base image and v1 spec version", () => {
@@ -476,5 +478,114 @@ describe("TemplateSpec", () => {
         ]),
       );
     });
+  });
+});
+
+it("round trips authored commands without modifying the original spec", () => {
+  fc.assert(
+    fc.property(fc.string({ unit: "grapheme" }), (text) => {
+      const base = new TemplateSpec();
+      const before = JSON.stringify(base);
+      const spec = base.run("echo " + text);
+      expect(spec.validate()).toEqual([]);
+      expect(TemplateSpec.fromJSON(JSON.stringify(spec)).toJSON()).toEqual(spec.toJSON());
+      expect(JSON.stringify(base)).toBe(before);
+      expect(base.run("").validate()).not.toEqual([]);
+    }),
+  );
+});
+it.each(parityVectors.commands)("validates $count Unicode code points", ({ count, valid }) => {
+  expect(new TemplateSpec().run("🌍".repeat(count)).validate().length === 0).toBe(valid);
+});
+
+it.each(parityVectors.step_names)("validates step names with $count code points", ({ count, valid }) => {
+  const violations = new TemplateSpec().run("true", { name: "🌍".repeat(count) }).validate();
+  expect(violations.map((v) => v.field)).toEqual(valid ? [] : ["steps[0].name"]);
+});
+
+it.each([0, 1])("checks Unicode field limits with %i extra code points", (extra) => {
+  const text = (limit: number, prefix = "") => prefix + "🌍".repeat(limit - prefix.length + extra);
+  const spec = new TemplateSpec()
+    .workdir(text(4096, "/"))
+    .withGitContext({
+      repo: text(4096, "https://localhost/"),
+      ref: text(1024),
+      checkout: { mode: "directory", name: text(255) },
+      ignore: [text(4096)],
+    })
+    .copy(text(4096), "/app")
+    .processCompose(text(4096), {
+      envFiles: [text(4096)],
+      readyWhen: [{ http: text(4096, "http://localhost/") }],
+    });
+  expect(spec.validate().map((v) => v.field)).toEqual(
+    extra === 0
+      ? []
+      : [
+          "workdir",
+          "context.source.git.repo",
+          "context.source.git.ref",
+          "context.checkout.name",
+          "context.ignore[0]",
+          "steps[0].copy.src",
+          "runtime.processCompose.configPath",
+          "runtime.processCompose.envFiles[0]",
+          "runtime.readyWhen.checks[0].http.url",
+        ],
+  );
+});
+
+describe("TemplateSpec user", () => {
+  it("sets the template's default user and runs a step as root", () => {
+    const spec = new TemplateSpec().run("useradd -m -u 1002 user", { user: "root" }).runArgs(["make"]).user("user");
+    expect(spec.validate()).toEqual([]);
+    const json = spec.toJSON() as { user: string; steps: { run: { user?: string } }[] };
+    expect(json.user).toBe("user");
+    expect(json.steps[0].run.user).toBe("root");
+    expect(json.steps[1].run.user).toBeUndefined();
+    expect((new TemplateSpec().toJSON() as { user?: string }).user).toBeUndefined();
+  });
+
+  it("reads users from JSON", () => {
+    const spec = TemplateSpec.fromJSON({
+      specVersion: "luxor.template.v1",
+      base: { image: "sandbox" },
+      user: "1000",
+      steps: [{ run: { command: "id", user: "root" } }],
+    });
+    const proto = spec.toProto();
+    expect(proto.user).toBe("1000");
+    expect(proto.steps[0].operation.case === "run" && proto.steps[0].operation.value.user).toBe("root");
+  });
+
+  it("mirrors the proto constraints", () => {
+    const fields = TemplateSpec.fromJSON({
+      specVersion: "luxor.template.v1",
+      base: { image: "sandbox" },
+      user: "Bad User",
+      steps: [{ run: { command: "id", user: "user" } }],
+    })
+      .validate()
+      .map((violation) => violation.field);
+    expect(fields).toContain("user");
+    expect(fields).toContain("steps[0].run.user");
+    for (const user of ["user", "_svc", "1000", "a-b_c"]) {
+      expect(new TemplateSpec().user(user).validate()).toEqual([]);
+    }
+    for (const user of [" ", " user ", "007", "2147483648"]) {
+      expect(
+        new TemplateSpec()
+          .user(user)
+          .validate()
+          .map((violation) => violation.field),
+      ).toContain("user");
+    }
+    expect(new TemplateSpec().user("2147483647").validate()).toEqual([]);
+    expect(
+      new TemplateSpec()
+        .user("x".repeat(33))
+        .validate()
+        .map((violation) => violation.field),
+    ).toContain("user");
   });
 });

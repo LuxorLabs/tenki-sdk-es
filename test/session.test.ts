@@ -1,8 +1,10 @@
+import { getEventListeners } from "node:events";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromDate } from "@bufbuild/protobuf/wkt";
-import { Code, ConnectError } from "@connectrpc/connect";
+import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { TenkiSandbox } from "../src/client.js";
 import {
   DataPlaneNotReadyError,
   FileNotFoundError,
@@ -24,6 +26,7 @@ import {
   ResumeSessionResponseSchema,
   RunResponseSchema,
   RunSignal_Sig,
+  SandboxService,
   SandboxSessionSchema,
   SandboxWarningCode,
   SandboxWarningSchema,
@@ -35,8 +38,10 @@ import {
   WaitSessionResponseSchema,
   type RunStart,
 } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
+import { PreviewUrlClient } from "../src/preview-url.js";
 import { isRetryableWaitPollError, isRetryableWaitStreamError } from "../src/refused-stream.js";
 import { Session } from "../src/session.js";
+import { sleep } from "../src/sleep.js";
 import { SandboxWarningCodes } from "../src/warning.js";
 
 describe("Session streaming", () => {
@@ -1700,5 +1705,75 @@ describe("Session resume", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     await assertion;
     expect(rpcClient.resumeSession).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("sleep", () => {
+  it("leaves no abort listener on the caller's signal once it resolves", async () => {
+    const controller = new AbortController();
+
+    for (let i = 0; i < 3; i++) await sleep(1, controller.signal);
+
+    expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
+  });
+});
+
+describe("PreviewUrlClient workspace scope", () => {
+  it("lets API key callers infer workspace scope", async () => {
+    const createPreviewUrl = vi.fn(async (request: { workspaceId?: string }) => ({
+      previewUrl: { id: "preview-1", workspaceId: request.workspaceId },
+    }));
+    const listPreviewUrls = vi.fn(async (request: { workspaceId?: string }) => ({
+      previewUrls: [],
+      nextPageToken: "",
+    }));
+    const client = new PreviewUrlClient({ createPreviewUrl, listPreviewUrls } as never);
+
+    await client.create("demo");
+    await client.list();
+
+    expect(createPreviewUrl.mock.calls[0]?.[0].workspaceId).toBeUndefined();
+    expect(listPreviewUrls.mock.calls[0]?.[0].workspaceId).toBeUndefined();
+  });
+
+  it("supports explicit service-token workspace scope and drains every page", async () => {
+    const createPreviewUrl = vi.fn(async () => ({ previewUrl: { id: "preview-1" } }));
+    const listPreviewUrls = vi.fn(async (request: { workspaceId?: string; pageToken?: string }) =>
+      request.pageToken
+        ? { previewUrls: [{ id: "preview-2" }], nextPageToken: "" }
+        : { previewUrls: [{ id: "preview-1" }], nextPageToken: "next" },
+    );
+    const client = new PreviewUrlClient({ createPreviewUrl, listPreviewUrls } as never);
+
+    await client.create("demo", { workspaceId: "workspace-1" });
+    const previewUrls = await client.list({ workspaceId: "workspace-1" });
+
+    expect(createPreviewUrl).toHaveBeenCalledWith(expect.objectContaining({ workspaceId: "workspace-1" }));
+    expect(listPreviewUrls.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({ workspaceId: "workspace-1", pageSize: 100, pageToken: "" }),
+    );
+    expect(listPreviewUrls.mock.calls[1]?.[0]).toEqual(
+      expect.objectContaining({ workspaceId: "workspace-1", pageSize: 100, pageToken: "next" }),
+    );
+    expect(previewUrls.map((item) => item.id)).toEqual(["preview-1", "preview-2"]);
+  });
+});
+describe("guest control capability", () => {
+  it.each([undefined, false, true])("maps capability %s and refreshes it", async (guestControlDenied) => {
+    let denied = guestControlDenied;
+    const client = new TenkiSandbox({
+      authToken: "tk_SYNTHETIC_CANARY_NOT_A_CREDENTIAL",
+      transport: createRouterTransport((router) =>
+        router.service(SandboxService, {
+          getSession: () => ({ session: { id: "session", state: SessionState.RUNNING, guestControlDenied: denied } }),
+        }),
+      ),
+    });
+    const session = await client.get("session");
+    expect(session.guestControlDenied).toBe(guestControlDenied ?? false);
+    expect(session.toJSON().guestControlDenied).toBe(guestControlDenied ?? false);
+    denied = !guestControlDenied;
+    await session.refresh();
+    expect(session.guestControlDenied).toBe(denied);
   });
 });

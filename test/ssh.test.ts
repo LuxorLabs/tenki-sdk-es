@@ -1,10 +1,12 @@
 import { create } from "@bufbuild/protobuf";
+import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { SandboxSessionSchema, SessionState } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
 import { Session } from "../src/session.js";
 import { issueSandboxSSHCert } from "../src/ssh-cert.js";
-import { connectSSH, discoverSSHGatewayUrl } from "../src/ssh.js";
+import { connectSSH, deriveGatewayAddress, discoverSSHGatewayUrl } from "../src/ssh.js";
+import { parityVectors } from "./parity-vectors.js";
 
 type GatewayClient = Parameters<typeof discoverSSHGatewayUrl>[0];
 
@@ -268,4 +270,17 @@ describe("SSH gateway discovery", () => {
     wsMock.instances[0].emit("open");
     await expect(pending).resolves.toBeDefined();
   });
+});
+
+it.each(parityVectors.gateways)("derives $host without user info", ({ url, host }) => {
+  expect(deriveGatewayAddress(url)).toBe("https://" + host);
+});
+it("derives a clean gateway origin", () => {
+  fc.assert(
+    fc.property(fc.stringMatching(/^[a-z]{1,20}$/), fc.constantFrom("api.", "app.", ""), (label, prefix) => {
+      expect(deriveGatewayAddress(`https://user:private@${prefix}${label}.example:8443/x?q=x`)).toBe(
+        `https://sandbox-gateway.${label}.example:8443`,
+      );
+    }),
+  );
 });

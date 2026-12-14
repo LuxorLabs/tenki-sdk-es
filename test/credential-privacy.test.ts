@@ -1,5 +1,6 @@
 import { inspect } from "node:util";
 import { create } from "@bufbuild/protobuf";
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { TenkiSandbox } from "../src/client.js";
@@ -82,4 +83,18 @@ describe("credential privacy", () => {
       manager.stop();
     }
   });
+});
+
+it("never renders generated credentials", () => {
+  fc.assert(
+    fc.property(fc.uuid(), (id) => {
+      const authToken = "tk_" + id;
+      const client = new TenkiSandbox({ authToken, baseUrl: "http://127.0.0.1:8090" });
+      try {
+        expect(inspect(client, { depth: null, showHidden: true })).not.toContain(authToken);
+      } finally {
+        client.close();
+      }
+    }),
+  );
 });

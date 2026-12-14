@@ -16,6 +16,7 @@ import {
   TerminateSessionResponseSchema,
 } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
 import { Session } from "../src/session.js";
+import { SDK_VERSION } from "../src/version.js";
 
 const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
   version: string;
@@ -102,4 +103,11 @@ describe("client metadata headers", () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
+});
+
+it("matches the package version", () => {
+  const { version } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+    version: string;
+  };
+  expect(SDK_VERSION).toBe(version);
 });

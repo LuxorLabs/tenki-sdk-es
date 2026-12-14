@@ -109,6 +109,12 @@ export function parallelReadSizeOk(size: number): boolean {
   return size > 0 && size <= PARALLEL_READ_MAX_BYTES;
 }
 
+export function parallelRange(size: number, lanes: number, lane: number) {
+  const part = Math.ceil(size / lanes);
+  const offset = Math.min(size, lane * part);
+  return { offset, end: Math.min(size, offset + part) };
+}
+
 function parallelLaneCount(size: number): number {
   return Math.max(1, Math.min(PARALLEL_LANES, Math.ceil(size / PARALLEL_MIN_PART_BYTES)));
 }
@@ -120,15 +126,13 @@ export async function readFileParallel(session: Session, path: string, size: num
   const before = await stat(session, path).catch(() => undefined);
   if (before?.size !== BigInt(size)) return undefined;
   const clients = await session.requireDataPlaneLanes(parallelLaneCount(size));
-  const part = Math.ceil(size / clients.length);
   const content = new Uint8Array(size);
   const abort = new AbortController();
   let sizeChanged = false;
   try {
     await Promise.all(
       clients.map(async (client, lane) => {
-        const offset = lane * part;
-        const end = Math.min(size, offset + part);
+        const { offset, end } = parallelRange(size, clients.length, lane);
         if (offset >= end) return;
         const request = create(ReadFileStreamRequestSchema, {
           sessionId: session.id,
@@ -285,13 +289,11 @@ export async function writeFileParallel(
   const clients = await session.requireDataPlaneLanes(parallelLaneCount(size));
   if (clients.length < 2) return "single-lane";
   const uploadId = crypto.randomUUID();
-  const partBytes = Math.ceil(size / clients.length);
   const abort = new AbortController();
   let firstError: unknown;
   const results = await Promise.allSettled(
     clients.map(async (client, lane) => {
-      const offset = lane * partBytes;
-      const end = Math.min(size, offset + partBytes);
+      const { offset, end } = parallelRange(size, clients.length, lane);
       if (offset >= end) return undefined;
       try {
         return await streamWrite(

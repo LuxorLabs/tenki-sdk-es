@@ -1,4 +1,5 @@
 import { create } from "@bufbuild/protobuf";
+import fc from "fast-check";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { InvalidArgumentError } from "../src/errors.js";
@@ -10,6 +11,7 @@ import {
 import type { Output } from "../src/options.js";
 import * as processModule from "../src/process.js";
 import { Session } from "../src/session.js";
+import { parityVectors } from "./parity-vectors.js";
 
 vi.mock("../src/process.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../src/process.js")>();
@@ -213,4 +215,32 @@ describe("stream maxOutputBytes", () => {
     await expect(session.stream("cmd", { maxOutputBytes })).rejects.toBeInstanceOf(InvalidArgumentError);
     expect(processModule.run).not.toHaveBeenCalled();
   });
+});
+
+it.each(parityVectors.output)("retains $kept bytes at cap $limit", async ({ text, limit, kept }) => {
+  const data = Buffer.from(text);
+  const { session } = makeSession([{ data }]);
+  const result = await session.exec("cmd", { maxOutputBytes: limit });
+  expect([...result.stdout]).toEqual([...data.subarray(0, kept)]);
+  expect(result.stdoutTruncated).toBe(kept < data.length);
+});
+it("streams every UTF-8 byte and retains exactly the capped prefix across splits", async () => {
+  await fc.assert(
+    fc.asyncProperty(
+      fc.string({ unit: "grapheme" }),
+      fc.nat(100),
+      fc.integer({ min: 1, max: 7 }),
+      async (text, limit, width) => {
+        const data = Buffer.from(text);
+        const frames: Frame[] = [];
+        for (let i = 0; i < data.length; i += width) frames.push({ data: data.subarray(i, i + width) });
+        const { session } = makeSession(frames);
+        const seen: Output[] = [];
+        const result = await session.exec("cmd", { maxOutputBytes: limit, onOutput: (o) => seen.push(o) });
+        expect(chunks(seen, false).flat()).toEqual([...data]);
+        expect([...result.stdout]).toEqual([...data.subarray(0, limit || data.length)]);
+        expect(result.stdoutTruncated).toBe(limit > 0 && limit < data.length);
+      },
+    ),
+  );
 });

@@ -98,6 +98,8 @@ export function deriveGatewayAddress(baseUrl: string): string {
   }
   if (!u.hostname) return "";
 
+  u.username = "";
+  u.password = "";
   let host = u.hostname;
   if (host.startsWith("api.")) {
     host = "sandbox-gateway." + host.slice(4);

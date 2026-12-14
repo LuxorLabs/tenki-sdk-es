@@ -1,6 +1,7 @@
 import net from "node:net";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
+import fc from "fast-check";
 import { describe, expect, it, vi } from "vitest";
 
 import { DataPlaneNotReadyError } from "../src/errors.js";
@@ -11,8 +12,10 @@ import {
   type HostPortTunnelResponse,
 } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
 import type { Session } from "../src/session.js";
-import { exposeHostPortResilient } from "../src/tunnel-resilient.js";
+import { exposeHostPortResilient, jitteredBackoff } from "../src/tunnel-resilient.js";
+import * as tunnelApi from "../src/tunnel.js";
 import { exposeHostPort } from "../src/tunnel.js";
+import { parityVectors } from "./parity-vectors.js";
 
 describe("host port tunnel liveness", () => {
   it("resolves terminated and fires onTerminated on terminated frame", async () => {
@@ -88,6 +91,34 @@ describe("host port tunnel liveness", () => {
 });
 
 describe("resilient host port tunnel", () => {
+  it("closes a late reconnect without publishing its endpoint", async () => {
+    const first = new TestStream();
+    const second = new TestStream();
+    first.push(opened(9100));
+    second.push(opened(9101));
+    const tunnel = await exposeHostPortResilient(makeSession(first), "127.0.0.1:1234");
+    const next = await exposeHostPort(makeSession(second), "127.0.0.1:1234");
+    const states: string[] = [];
+    tunnel.onStateChange((event) => states.push(event.state));
+    const close = vi.spyOn(next, "close");
+    const open = vi.spyOn(tunnelApi, "exposeHostPort").mockImplementationOnce(async () => {
+      await tunnel.close();
+      return next;
+    });
+    try {
+      first.push(terminated(HostPortTunnelTerminated_Reason.ENGINE_DRAINING, "drain"));
+      await waitFor(() => close.mock.calls.length > 0 || tunnel.sandboxPort === 9101);
+      expect(close).toHaveBeenCalledTimes(1);
+      expect(states).toEqual(["reconnecting", "closed"]);
+      expect(tunnel.state).toBe("closed");
+      expect(tunnel.endpoint()).toEqual(["127.0.0.1", 9100]);
+    } finally {
+      open.mockRestore();
+      close.mockRestore();
+      await next.close();
+    }
+  });
+
   it("reconnects on engine termination and emits port changes", async () => {
     const first = new TestStream();
     const second = new TestStream();
@@ -242,3 +273,18 @@ async function waitFor(predicate: () => boolean): Promise<void> {
   }
   throw new Error("timed out waiting for condition");
 }
+
+it.each(parityVectors.backoff)("bounds jitter at attempt $attempt", ({ attempt, base }) => {
+  const delay = jitteredBackoff(100, 5000, attempt);
+  expect(delay).toBeGreaterThanOrEqual(base * 0.75);
+  expect(delay).toBeLessThanOrEqual(base * 1.25);
+});
+it("keeps large retry delays finite and saturated", () => {
+  fc.assert(
+    fc.property(fc.integer({ min: 7, max: 100000 }), (attempt) => {
+      const delay = jitteredBackoff(100, 5000, attempt);
+      expect(delay).toBeGreaterThanOrEqual(3750);
+      expect(delay).toBeLessThanOrEqual(6250);
+    }),
+  );
+});

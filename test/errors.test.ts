@@ -1,11 +1,14 @@
 import { Code, ConnectError } from "@connectrpc/connect";
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
+  CapabilityUnavailableError,
   CapacityUnavailableError,
   CommandTimeoutError,
   DataPlaneNotReadyError,
   FileNotFoundError,
+  FileTooLargeError,
   GitOperationFailedError,
   InboundDisabledError,
   InvalidArgumentError,
@@ -21,6 +24,7 @@ import {
   SessionExpiredError,
   SessionNotFoundError,
   SessionTerminatedError,
+  sessionTerminationCause,
   SnapshotNotDurableError,
   SnapshotNotFoundError,
   SSHUnavailableError,
@@ -43,6 +47,7 @@ import {
 import {
   CapacityUnavailableError as PublicCapacityUnavailableError,
   DataPlaneNotReadyError as PublicDataPlaneNotReadyError,
+  FileTooLargeError as PublicFileTooLargeError,
   InvalidArgumentError as PublicInvalidArgumentError,
   RegistryImageNotFoundError as PublicRegistryImageNotFoundError,
   ResumeFailedError as PublicResumeFailedError,
@@ -53,6 +58,7 @@ import {
   StorageMountNotFoundError as PublicStorageMountNotFoundError,
   UnavailableError as PublicUnavailableError,
 } from "../src/index.js";
+import { parityVectors } from "./parity-vectors.js";
 
 describe("mapError", () => {
   it("exports InvalidArgumentError and UnavailableError from the package entrypoint", () => {
@@ -65,24 +71,14 @@ describe("mapError", () => {
     expect(new TemplateBuildFailedError("build failed", { cause }).cause).toBe(cause);
   });
 
-  it("exports SnapshotNotDurableError from the package entrypoint", () => {
-    expect(PublicSnapshotNotDurableError).toBe(SnapshotNotDurableError);
-  });
-
-  it("exports ResumeFailedError from the package entrypoint", () => {
-    expect(PublicResumeFailedError).toBe(ResumeFailedError);
-  });
-
-  it("exports CapacityUnavailableError from the package entrypoint", () => {
-    expect(PublicCapacityUnavailableError).toBe(CapacityUnavailableError);
-  });
-
-  it("exports DataPlaneNotReadyError from the package entrypoint", () => {
-    expect(PublicDataPlaneNotReadyError).toBe(DataPlaneNotReadyError);
-  });
-
-  it("exports RegistryImageNotFoundError from the package entrypoint", () => {
-    expect(PublicRegistryImageNotFoundError).toBe(RegistryImageNotFoundError);
+  it.each([
+    ["SnapshotNotDurableError", PublicSnapshotNotDurableError, SnapshotNotDurableError],
+    ["ResumeFailedError", PublicResumeFailedError, ResumeFailedError],
+    ["CapacityUnavailableError", PublicCapacityUnavailableError, CapacityUnavailableError],
+    ["DataPlaneNotReadyError", PublicDataPlaneNotReadyError, DataPlaneNotReadyError],
+    ["RegistryImageNotFoundError", PublicRegistryImageNotFoundError, RegistryImageNotFoundError],
+  ] as const)("exports %s from the package entrypoint", (_, actual, expected) => {
+    expect(actual).toBe(expected);
   });
 
   it("passes through SandboxError instances", () => {
@@ -249,6 +245,17 @@ describe("mapError", () => {
       expect(mapError(connectErr(Code.ResourceExhausted, "out of resources"))).toBeInstanceOf(QuotaExceededError);
     });
 
+    it("prioritizes session termination over Git failure hints", () => {
+      expect(
+        mapError(
+          connectErr(
+            Code.FailedPrecondition,
+            "git clone failed (exit_code=128); TLS session terminated Permission denied",
+          ),
+        ),
+      ).toBeInstanceOf(SessionTerminatedError);
+    });
+
     it("maps FailedPrecondition with 'terminated'", () => {
       expect(mapError(connectErr(Code.FailedPrecondition, "session terminated"))).toBeInstanceOf(
         SessionTerminatedError,
@@ -402,4 +409,125 @@ describe("mapError", () => {
       expect(mapError(connectErr(Code.Internal, "internal error"))).toBeInstanceOf(SandboxError);
     });
   });
+});
+
+it.each(parityVectors.reasons)("extracts the cause of $reason", ({ reason, cause }) => {
+  expect(sessionTerminationCause(reason)).toBe(cause);
+});
+it("keeps termination detail out of the cause", () => {
+  fc.assert(
+    fc.property(fc.stringMatching(/^[a-z_]{1,32}$/), fc.string(), (cause, detail) => {
+      expect(sessionTerminationCause(`session_terminated: ${cause} :${detail}`)).toBe(cause);
+    }),
+  );
+});
+function gitFailure(stderr: string) {
+  return mapError(
+    new ConnectError(
+      `git clone failed (exit_code=128); check the repository, ref and access token: ${stderr}`,
+      Code.FailedPrecondition,
+    ),
+  );
+}
+it.each(parityVectors.git_failures)("classifies $stderr", ({ stderr, retryable }) => {
+  expect(gitFailure(stderr)).toMatchObject({ stderr, retryable, exitCode: 128 });
+});
+it("terminal git failures outrank transient hints", () => {
+  fc.assert(
+    fc.property(
+      fc.constantFrom("TLS", "HTTP 503", "early EOF"),
+      fc.stringMatching(/^[0-9a-f]{7,40}$/),
+      fc.constantFrom("Permission denied", "Authentication failed", "Repository not found"),
+      (retry, ref, terminal) => {
+        const error = gitFailure(`${retry} ${ref} ${terminal}`);
+        expect(error).toBeInstanceOf(GitOperationFailedError);
+        expect(error).toMatchObject({ retryable: false });
+      },
+    ),
+  );
+});
+
+// Node-agent wire text for Stat on a guest agent that predates the fs primitives; the Go and Python SDK tests use the same string.
+const legacyGuestStatWireText = "guest_error: unknown request type: *sandboxv1.GuestRequest_Stat";
+
+describe("legacy guest without a primitive", () => {
+  it.each([Code.Unimplemented, Code.Internal])("maps code %s to CapabilityUnavailableError", (code) => {
+    const mapped = mapError(new ConnectError(legacyGuestStatWireText, code));
+
+    expect(mapped).toBeInstanceOf(CapabilityUnavailableError);
+    expect((mapped as CapabilityUnavailableError).primitive).toBe("Stat");
+    expect(mapped.cause).toBeInstanceOf(ConnectError);
+  });
+
+  it("keeps a guest I/O error out of CapabilityUnavailableError", () => {
+    const mapped = mapError(new ConnectError("guest_error: read /home/tenki/f: input/output error", Code.Internal));
+
+    expect(mapped).not.toBeInstanceOf(CapabilityUnavailableError);
+  });
+});
+
+// Node-agent wire text for a refused unary ReadFile; the Go and Python SDK tests use the same string.
+const fileTooLargeWireText =
+  "file too large for ReadFile: size_bytes=1100000000 max_bytes=33554432; use ReadFileStream";
+
+describe("FileTooLargeError", () => {
+  it("maps a refused unary read with its sizes", () => {
+    const mapped = mapError(new ConnectError(fileTooLargeWireText, Code.ResourceExhausted));
+
+    expect(mapped).toBeInstanceOf(FileTooLargeError);
+    expect(mapped).toBeInstanceOf(PublicFileTooLargeError);
+    expect(mapped).not.toBeInstanceOf(QuotaExceededError);
+    const tooLarge = mapped as FileTooLargeError;
+    expect(tooLarge.operation).toBe("ReadFile");
+    expect(tooLarge.sizeBytes).toBe(1100000000n);
+    expect(tooLarge.maxBytes).toBe(33554432n);
+    expect(tooLarge.name).toBe("FileTooLargeError");
+  });
+
+  it("maps a refused unary write", () => {
+    const mapped = mapError(
+      new ConnectError(
+        "file too large for WriteFile: size_bytes=94371840 max_bytes=33554432; use WriteFileStream",
+        Code.ResourceExhausted,
+      ),
+    );
+
+    expect(mapped).toBeInstanceOf(FileTooLargeError);
+    expect((mapped as FileTooLargeError).operation).toBe("WriteFile");
+    expect((mapped as FileTooLargeError).sizeBytes).toBe(94371840n);
+  });
+
+  it("does not type a size with more digits than an int64 holds", () => {
+    const mapped = mapError(
+      new ConnectError(
+        "file too large for ReadFile: size_bytes=12345678901234567890 max_bytes=33554432; use ReadFileStream",
+        Code.ResourceExhausted,
+      ),
+    );
+
+    expect(mapped).not.toBeInstanceOf(FileTooLargeError);
+  });
+
+  it("keeps other resource exhaustion as a quota error", () => {
+    const mapped = mapError(new ConnectError("workspace quota exceeded", Code.ResourceExhausted));
+
+    expect(mapped).toBeInstanceOf(QuotaExceededError);
+    expect(mapped).not.toBeInstanceOf(FileTooLargeError);
+  });
+});
+
+it("keeps authentication and permission errors even when the message suggests a git retry", () => {
+  fc.assert(
+    fc.property(
+      fc.constantFrom(
+        [Code.Unauthenticated, UnauthorizedError] as const,
+        [Code.PermissionDenied, PermissionDeniedError] as const,
+      ),
+      fc.string(),
+      ([code, expected], detail) => {
+        const error = mapError(new ConnectError("git clone failed (exit_code=128); HTTP 503 " + detail, code));
+        expect(error).toBeInstanceOf(expected);
+      },
+    ),
+  );
 });

@@ -49,7 +49,7 @@ const TEMPLATE_USER_RE = /^[a-z_][a-z0-9_-]*$|^(0|[1-9][0-9]*)$/;
 
 /** An account name, or a uid the guest-agent resolves (at most 2147483647), in at most 32 characters. */
 function validTemplateUser(user: string): boolean {
-  if (user.length > 32 || !TEMPLATE_USER_RE.test(user)) return false;
+  if (exceedsCharacterLimit(user, 32) || !TEMPLATE_USER_RE.test(user)) return false;
   return !/^[0-9]/.test(user) || Number(user) <= 2147483647;
 }
 
@@ -518,7 +518,7 @@ export class TemplateSpec {
             checkout.name === ".." ||
             checkout.name.includes("/") ||
             checkout.name.length < 1 ||
-            checkout.name.length > 255)
+            exceedsCharacterLimit(checkout.name, 255))
         ) {
           v.push({ field: "context.checkout.name", message: "checkout name must be a safe 1-255 character name" });
         }
@@ -688,8 +688,14 @@ function contextRelative(path: string): boolean {
   return path !== "" && !path.startsWith("/") && path.split("/").every((part) => part !== "..");
 }
 
+function exceedsCharacterLimit(value: string, limit: number): boolean {
+  if (value.length <= limit) return false;
+  if (value.length > 2 * limit) return true;
+  return Array.from(value).length > limit;
+}
+
 function validateLength(value: string, field: string, min: number, max: number, v: TemplateSpecViolation[]): void {
-  if (value.length < min || value.length > max) {
+  if (value.length < min || exceedsCharacterLimit(value, max)) {
     v.push({ field, message: `must be between ${min} and ${max} characters` });
   }
 }
@@ -699,7 +705,7 @@ function validatePath(value: string, field: string, v: TemplateSpecViolation[], 
     v.push({ field, message: `${noun} is required` });
     return;
   }
-  if (value.length > MAX_PATH_LENGTH) {
+  if (exceedsCharacterLimit(value, MAX_PATH_LENGTH)) {
     v.push({ field, message: `path must be at most ${MAX_PATH_LENGTH} characters` });
   }
   if (value !== "" && !value.startsWith("/")) {
@@ -715,7 +721,7 @@ function validateCommandOrArgv(
   if ((value.command !== "") === value.argv.length > 0) {
     v.push({ field, message: "exactly one of command or argv is required" });
   }
-  if (value.command.length > 65536) {
+  if (exceedsCharacterLimit(value.command, 65536)) {
     v.push({ field: `${field}.command`, message: "command must be at most 65536 characters" });
   }
   if (value.argv.length > 1024) {
@@ -729,7 +735,7 @@ function validateCommandOrArgv(
 function validateStep(step: TemplateStep, index: number, hasContext: boolean, v: TemplateSpecViolation[]): void {
   const op = step.operation;
   const field = `steps[${index}].${op.case ?? ""}`;
-  if (step.name !== undefined && (step.name.length < 1 || step.name.length > 128)) {
+  if (step.name !== undefined && (step.name.length < 1 || exceedsCharacterLimit(step.name, 128))) {
     v.push({ field: `steps[${index}].name`, message: "step name must be between 1 and 128 characters" });
   }
   switch (op.case) {
@@ -753,7 +759,7 @@ function validateStep(step: TemplateStep, index: number, hasContext: boolean, v:
       if (!contextRelative(op.value.src)) {
         v.push({ field: `${field}.src`, message: "src must be context-relative and cannot traverse above context" });
       }
-      if (op.value.src.length > MAX_PATH_LENGTH) {
+      if (exceedsCharacterLimit(op.value.src, MAX_PATH_LENGTH)) {
         v.push({ field: `${field}.src`, message: `src must be at most ${MAX_PATH_LENGTH} characters` });
       }
       validatePath(op.value.dest, `${field}.dest`, v, true, "dest");
@@ -852,7 +858,7 @@ function validateRuntime(runtime: ProtoTemplateRuntime, v: TemplateSpecViolation
         message: "config_path must be workdir-relative and cannot traverse above it",
       });
     }
-    if (pc.configPath.length > MAX_PATH_LENGTH) {
+    if (exceedsCharacterLimit(pc.configPath, MAX_PATH_LENGTH)) {
       v.push({
         field: "runtime.processCompose.configPath",
         message: `config_path must be at most ${MAX_PATH_LENGTH} characters`,
@@ -871,7 +877,7 @@ function validateRuntime(runtime: ProtoTemplateRuntime, v: TemplateSpecViolation
           message: "env_files must be workdir-relative and cannot traverse above it",
         });
       }
-      if (file.length > MAX_PATH_LENGTH) {
+      if (exceedsCharacterLimit(file, MAX_PATH_LENGTH)) {
         v.push({
           field: `runtime.processCompose.envFiles[${i}]`,
           message: `env_file must be at most ${MAX_PATH_LENGTH} characters`,
@@ -914,7 +920,10 @@ function validateReadyWhen(readyWhen: TemplateSnapshotWhen, field: string, v: Te
         }
         return;
       case "http":
-        if (check.check.value.url.length > MAX_PATH_LENGTH || !LOCALHOST_HTTP_RE.test(check.check.value.url)) {
+        if (
+          exceedsCharacterLimit(check.check.value.url, MAX_PATH_LENGTH) ||
+          !LOCALHOST_HTTP_RE.test(check.check.value.url)
+        ) {
           v.push({ field: `${checkField}.http.url`, message: "url must target localhost over http(s)" });
         }
         if (check.check.value.successStatusCodes.length > 100) {

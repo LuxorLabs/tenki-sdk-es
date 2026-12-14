@@ -108,6 +108,10 @@ export async function exposeHostPortResilient(
 
         try {
           const next = await exposeHostPort(session, hostAddr, options);
+          if (closed) {
+            await next.close();
+            return;
+          }
           attempt = 0;
           setCurrent(next);
           break;
@@ -165,7 +169,7 @@ export async function resilientHostPortTunnel(
   return exposeHostPortResilient(session, `${host}:${port}`, options);
 }
 
-function jitteredBackoff(initialBackoffMs: number, maxBackoffMs: number, attempt: number): number {
+export function jitteredBackoff(initialBackoffMs: number, maxBackoffMs: number, attempt: number): number {
   const base = Math.min(maxBackoffMs, initialBackoffMs * 2 ** Math.max(0, attempt - 1));
   const jitter = 0.75 + Math.random() * 0.5;
   return Math.round(base * jitter);

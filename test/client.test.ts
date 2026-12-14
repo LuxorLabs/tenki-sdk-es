@@ -9,9 +9,12 @@ import {
   SessionTerminatedError,
   WaitReadyFailedError,
 } from "../src/errors.js";
+import { PaginationStalledError } from "../src/index.js";
 import {
+  CIRunnerSizeSchema,
   CreateSessionRequestSchema,
   CreateSessionResponseSchema,
+  ListCIRunnerSizesResponseSchema,
   SandboxSessionSchema,
   SandboxWarningCode,
   SandboxWarningSchema,
@@ -24,7 +27,8 @@ import {
   WaitSessionResponseSchema,
   type SessionEgressPolicy,
 } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
-import { TailnetAuthKey, tailnetStatusFromProto } from "../src/tailnet.js";
+import { advancePageToken } from "../src/pagination.js";
+import { tailnetAttachmentToProto, TailnetAuthKey, tailnetStatusFromProto } from "../src/tailnet.js";
 import { SandboxWarningCodes } from "../src/warning.js";
 
 const connectMock = vi.hoisted(() => ({
@@ -1049,5 +1053,75 @@ describe("managed tailnet DNS compatibility", () => {
     expect(terminateSession).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "dns-session" }), {
       timeoutMs: 10000,
     });
+  });
+});
+
+describe("automatic pagination", () => {
+  it("normalizes advancing tokens and rejects repeated tokens", () => {
+    expect(advancePageToken("", " next ")).toBe("next");
+    expect(() => advancePageToken("next", " next ")).toThrow(PaginationStalledError);
+  });
+});
+
+describe("listCIRunnerSizes", () => {
+  it("uses the API key's workspace and maps each size", async () => {
+    const listCIRunnerSizes = vi.fn(async (req: { workspaceId?: string }) => {
+      expect(req.workspaceId).toBeUndefined();
+      return create(ListCIRunnerSizesResponseSchema, {
+        sizes: [
+          create(CIRunnerSizeSchema, { runsOnLabel: "tenki-small-2c-4g", cpu: 2, memory: 4 }),
+          create(CIRunnerSizeSchema, { runsOnLabel: "tenki-medium-4c-8g", cpu: 4, memory: 8 }),
+        ],
+        defaultRunsOnLabel: "tenki-small-2c-4g",
+      });
+    });
+    const client = Object.create(TenkiSandbox.prototype) as TenkiSandbox & { rpcClient: Record<string, unknown> };
+    client.rpcClient = { listCIRunnerSizes };
+
+    await expect(client.listCIRunnerSizes()).resolves.toEqual({
+      sizes: [
+        { runsOnLabel: "tenki-small-2c-4g", cpu: 2, memoryGiB: 4 },
+        { runsOnLabel: "tenki-medium-4c-8g", cpu: 4, memoryGiB: 8 },
+      ],
+      defaultRunsOnLabel: "tenki-small-2c-4g",
+    });
+    expect(listCIRunnerSizes).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("saved Tailscale connections", () => {
+  it("preserves a pinned profile reference without an enrollment key", () => {
+    const profileId = "11111111-1111-4111-8111-111111111111";
+    const request = tailnetAttachmentToProto({ profileId, profileRevision: 3 });
+    expect(request.credential).toEqual({ case: "profileId", value: profileId });
+    expect(request.profileRevision).toBe(3);
+  });
+  it("rejects mixed credentials", () => {
+    expect(() => tailnetAttachmentToProto({ profileId: "profile", authKey: new TailnetAuthKey("sentinel") })).toThrow(
+      "one tailnet credential",
+    );
+  });
+});
+
+describe("typed tailnet exposure", () => {
+  it("keeps UDP separate from legacy TCP", () => {
+    const request = tailnetAttachmentToProto({
+      authKey: new TailnetAuthKey("sentinel"),
+      exposePorts: [3000],
+      exposedPorts: [
+        { port: 6081, protocol: "udp" },
+        { port: 6081, protocol: "tcp" },
+      ],
+    });
+    expect(request.exposePorts).toEqual([3000]);
+    expect(request.exposedPorts.map(({ port, protocol }) => ({ port, protocol }))).toEqual([
+      { port: 6081, protocol: 2 },
+      { port: 6081, protocol: 1 },
+    ]);
+  });
+  it.each([0, 65536, 1.5, NaN])("rejects invalid port %s", (port) => {
+    expect(() =>
+      tailnetAttachmentToProto({ authKey: new TailnetAuthKey("sentinel"), exposedPorts: [{ port, protocol: "udp" }] }),
+    ).toThrow("invalid tailnet exposed port");
   });
 });

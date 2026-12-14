@@ -1,3 +1,16 @@
+import { create } from "@bufbuild/protobuf";
+import fc from "fast-check";
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  RunResponseSchema,
+  SandboxSessionSchema,
+  SessionState,
+  type RunRequest,
+} from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
+import { normalizeArgv, run } from "../src/process.js";
+import { Session } from "../src/session.js";
+
 /**
  * Argv reaching the guest must be the argv the caller meant (CLO-4671).
  *
@@ -10,17 +23,6 @@
  * These tests assert on the start frame's `cmd`, so they pin the wire contract
  * without needing a sandbox.
  */
-import { create } from "@bufbuild/protobuf";
-import { describe, expect, it, vi } from "vitest";
-
-import {
-  RunResponseSchema,
-  SandboxSessionSchema,
-  SessionState,
-  type RunRequest,
-} from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
-import { run } from "../src/process.js";
-import { Session } from "../src/session.js";
 
 /** Session whose guest records the start frame it was sent, then exits cleanly. */
 function capturingSession(): { session: Session; cmd: () => string[] } {
@@ -99,4 +101,17 @@ describe("argv scalar compatibility", () => {
   ])("coerces a %s argv part instead of rejecting it", async (_label, part, expected) => {
     await expect(wireCmd("ls", { args: [part] })).resolves.toEqual(["ls", expected]);
   });
+});
+
+it("preserves argv boundaries and copies the caller's array", () => {
+  fc.assert(
+    fc.property(fc.string({ minLength: 1 }), fc.array(fc.string()), (cmd, args) => {
+      const argv = [cmd, ...args];
+      const got = normalizeArgv(argv);
+      argv[0] += "!";
+      expect(got).toEqual([cmd, ...args]);
+      expect(normalizeArgv(cmd, args)).toEqual(got);
+      if (args.length) expect(() => normalizeArgv(argv, args)).toThrow(TypeError);
+    }),
+  );
 });
