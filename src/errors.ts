@@ -346,10 +346,11 @@ export function sessionTerminationCause(reason: string): string {
 const FILE_TOO_LARGE = /file too large for (ReadFile|WriteFile): size_bytes=(\d{1,18}) max_bytes=(\d{1,18})/;
 
 function fileTooLargeError(err: ConnectError): FileTooLargeError | undefined {
-  const match = FILE_TOO_LARGE.exec(err.message);
+  const message = err.rawMessage || err.message;
+  const match = FILE_TOO_LARGE.exec(message);
   if (!match) return undefined;
   const operation = match[1] as "ReadFile" | "WriteFile";
-  return new FileTooLargeError(err.message, operation, BigInt(match[2]!), BigInt(match[3]!), { cause: err });
+  return new FileTooLargeError(message, operation, BigInt(match[2]!), BigInt(match[3]!), { cause: err });
 }
 
 // A guest agent without a primitive answers with this text; older node agents relay it as Internal, newer as Unimplemented.
@@ -379,95 +380,92 @@ export function mapError(err: unknown): SandboxError {
   if (isDataPlaneEdgeNotReady(connectErr)) {
     return dataPlaneNotReadyError(connectErr);
   }
-  const legacyGuest = LEGACY_GUEST_UNKNOWN_REQUEST.exec(connectErr.message);
+  const message = connectErr.rawMessage || connectErr.message;
+  const legacyGuest = LEGACY_GUEST_UNKNOWN_REQUEST.exec(message);
   if (legacyGuest) {
-    return new CapabilityUnavailableError(legacyGuest[1]!, connectErr.message, { cause: connectErr });
+    return new CapabilityUnavailableError(legacyGuest[1]!, message, { cause: connectErr });
   }
 
-  const msg = connectErr.message.toLowerCase();
+  const msg = message.toLowerCase();
   const cause = connectErr;
 
   switch (connectErr.code) {
     case Code.InvalidArgument:
       // connect codes a GOAWAY-cut stream ("protocol error: incomplete envelope") as InvalidArgument.
-      if (msg.includes("protocol error")) return new SandboxError(connectErr.message, { cause });
-      return new InvalidArgumentError(connectErr.message, { cause });
+      if (msg.includes("protocol error")) return new SandboxError(message, { cause });
+      return new InvalidArgumentError(message, { cause });
     case Code.Unauthenticated:
-      return new UnauthorizedError(connectErr.message, { cause });
+      return new UnauthorizedError(message, { cause });
     case Code.PermissionDenied:
-      return new PermissionDeniedError(connectErr.message, { cause });
+      return new PermissionDeniedError(message, { cause });
     case Code.NotFound:
       // Matched as a prefix first: the message ends with caller-chosen policy names.
-      if (connectErr.rawMessage.toLowerCase().startsWith("egress polic"))
-        return new EgressPolicyNotFoundError(connectErr.message, { cause });
-      if (msg.includes("storage connection")) return new StorageConnectionNotFoundError(connectErr.message, { cause });
-      if (msg.includes("storage mount")) return new StorageMountNotFoundError(connectErr.message, { cause });
-      if (msg.includes("template build")) return new TemplateBuildNotFoundError(connectErr.message, { cause });
-      if (msg.includes("template")) return new TemplateNotFoundError(connectErr.message, { cause });
-      if (msg.includes("registry image")) return new RegistryImageNotFoundError(connectErr.message, { cause });
-      if (msg.includes("no such file or directory")) return new FileNotFoundError(connectErr.message, { cause });
-      if (msg.includes("session")) return new SessionNotFoundError(connectErr.message, { cause });
-      if (msg.includes("snapshot")) return new SnapshotNotFoundError(connectErr.message, { cause });
-      if (msg.includes("volume")) return new VolumeNotFoundError(connectErr.message, { cause });
-      if (msg.includes("artifact")) return new SessionExpiredError(connectErr.message, { cause });
-      return new SessionNotFoundError(connectErr.message, { cause });
+      if (msg.startsWith("egress polic")) return new EgressPolicyNotFoundError(message, { cause });
+      if (msg.includes("storage connection")) return new StorageConnectionNotFoundError(message, { cause });
+      if (msg.includes("storage mount")) return new StorageMountNotFoundError(message, { cause });
+      if (msg.includes("template build")) return new TemplateBuildNotFoundError(message, { cause });
+      if (msg.includes("template")) return new TemplateNotFoundError(message, { cause });
+      if (msg.includes("registry image")) return new RegistryImageNotFoundError(message, { cause });
+      if (msg.includes("no such file or directory")) return new FileNotFoundError(message, { cause });
+      if (msg.includes("session")) return new SessionNotFoundError(message, { cause });
+      if (msg.includes("snapshot")) return new SnapshotNotFoundError(message, { cause });
+      if (msg.includes("volume")) return new VolumeNotFoundError(message, { cause });
+      if (msg.includes("artifact")) return new SessionExpiredError(message, { cause });
+      return new SessionNotFoundError(message, { cause });
     case Code.AlreadyExists:
-      if (msg.includes("template")) return new TemplateExistsError(connectErr.message, { cause });
-      return new SandboxError(connectErr.message, { cause });
+      if (msg.includes("template")) return new TemplateExistsError(message, { cause });
+      return new SandboxError(message, { cause });
     case Code.DeadlineExceeded:
-      return new CommandTimeoutError(connectErr.message, { cause });
+      return new CommandTimeoutError(message, { cause });
     case Code.ResourceExhausted: {
       const tooLarge = fileTooLargeError(connectErr);
       if (tooLarge) return tooLarge;
-      if (msg.includes("maximum exposed ports")) return new PortLimitExceededError(connectErr.message, { cause });
-      if (msg.includes("volume")) return new VolumeLimitExceededError(connectErr.message, { cause });
-      if (msg.includes("rate limit")) return new RateLimitedError(connectErr.message, { cause });
-      if (msg.includes("capacity")) return new CapacityUnavailableError(connectErr.message, { cause });
-      return new QuotaExceededError(connectErr.message, { cause });
+      if (msg.includes("maximum exposed ports")) return new PortLimitExceededError(message, { cause });
+      if (msg.includes("volume")) return new VolumeLimitExceededError(message, { cause });
+      if (msg.includes("rate limit")) return new RateLimitedError(message, { cause });
+      if (msg.includes("capacity")) return new CapacityUnavailableError(message, { cause });
+      return new QuotaExceededError(message, { cause });
     }
     case Code.FailedPrecondition:
       if (msg.includes("disabled by luxor") || msg.includes("disabled by tenki"))
-        return new StorageConnectionDisabledError(connectErr.message, { cause });
+        return new StorageConnectionDisabledError(message, { cause });
       if (msg.includes("snapshot not yet durable")) {
-        return new SnapshotNotDurableError(connectErr.message, { cause });
+        return new SnapshotNotDurableError(message, { cause });
       }
       if (msg.includes("template build already in progress") || msg.includes("build in progress"))
-        return new TemplateBuildInProgressError(connectErr.message, { cause });
-      if (msg.includes("terminated")) return new SessionTerminatedError(connectErr.message, { cause });
-      if (GIT_FAILURE.test(connectErr.message)) {
-        const fullMessage = connectErr.message;
-        const exitMatch = GIT_EXIT_CODE.exec(fullMessage);
+        return new TemplateBuildInProgressError(message, { cause });
+      if (msg.includes("terminated")) return new SessionTerminatedError(message, { cause });
+      if (GIT_FAILURE.test(message)) {
+        const exitMatch = GIT_EXIT_CODE.exec(message);
         const exitCode = exitMatch ? Number.parseInt(exitMatch[1], 10) : undefined;
-        const stderrMatch = GIT_STDERR.exec(fullMessage);
+        const stderrMatch = GIT_STDERR.exec(message);
         const stderr = stderrMatch ? stderrMatch[1] : "";
-        const retryable = TRANSIENT_GIT.test(fullMessage) && !TERMINAL_GIT.test(fullMessage);
-        return new GitOperationFailedError(fullMessage, stderr, exitCode, retryable, { cause });
+        const retryable = TRANSIENT_GIT.test(message) && !TERMINAL_GIT.test(message);
+        return new GitOperationFailedError(message, stderr, exitCode, retryable, { cause });
       }
       if (msg.includes("sync_pending") || msg.includes("sync pending"))
-        return new VolumeSyncPendingError(connectErr.message, { cause });
+        return new VolumeSyncPendingError(message, { cause });
       if (msg.includes("volume is attached") || msg.includes("volume is in use"))
-        return new VolumeInUseError(connectErr.message, { cause });
-      if (msg.includes("inbound access is disabled")) return new InboundDisabledError(connectErr.message, { cause });
-      if (msg.includes("ssh")) return new SSHUnavailableError(connectErr.message, { cause });
-      return new InvalidStateError(connectErr.message, { cause });
+        return new VolumeInUseError(message, { cause });
+      if (msg.includes("inbound access is disabled")) return new InboundDisabledError(message, { cause });
+      if (msg.includes("ssh")) return new SSHUnavailableError(message, { cause });
+      return new InvalidStateError(message, { cause });
     case Code.Aborted:
-      if (msg.includes("cancelled by a detach"))
-        return new StorageMountAttachCancelledError(connectErr.message, { cause });
-      if (connectErr.rawMessage.toLowerCase().startsWith("resume failed"))
-        return new ResumeFailedError(connectErr.message, { cause });
-      return new SandboxError(connectErr.message, { cause });
+      if (msg.includes("cancelled by a detach")) return new StorageMountAttachCancelledError(message, { cause });
+      if (msg.startsWith("resume failed")) return new ResumeFailedError(message, { cause });
+      return new SandboxError(message, { cause });
     case Code.Unavailable:
-      if (msg.includes("ssh")) return new SSHUnavailableError(connectErr.message, { cause });
-      return new UnavailableError(connectErr.message, { cause });
+      if (msg.includes("ssh")) return new SSHUnavailableError(message, { cause });
+      return new UnavailableError(message, { cause });
     default:
-      return new SandboxError(connectErr.message, { cause });
+      return new SandboxError(message, { cause });
   }
 }
 
 /** Maps errors from write RPCs, the only RPCs whose data_loss means an incomplete write. */
 export function mapWriteError(err: unknown): SandboxError {
   if (err instanceof ConnectError && err.code === Code.DataLoss) {
-    return new IncompleteWriteError(err.message, { cause: err });
+    return new IncompleteWriteError(err.rawMessage || err.message, { cause: err });
   }
   return mapError(err);
 }

@@ -11,9 +11,11 @@ import {
   FileTooLargeError,
   GitOperationFailedError,
   InboundDisabledError,
+  IncompleteWriteError,
   InvalidArgumentError,
   InvalidStateError,
   mapError,
+  mapWriteError,
   PermissionDeniedError,
   PortLimitExceededError,
   QuotaExceededError,
@@ -394,6 +396,33 @@ describe("mapError", () => {
       expect(mapped.name).toBe("InvalidArgumentError");
     });
 
+    it("omits the Connect code prefix from mapped error messages while preserving cause", () => {
+      const wire = "tags[0]: must be at most 32 characters [string.max_len]";
+      const raw = connectErr(Code.InvalidArgument, wire);
+      const mapped = mapError(raw);
+      expect(mapped).toBeInstanceOf(InvalidArgumentError);
+      expect(mapped.message).toBe(wire);
+      expect(mapped.cause).toBe(raw);
+    });
+
+    it("falls back to ConnectError.message when rawMessage is empty", () => {
+      const raw = connectErr(Code.InvalidArgument, "");
+      const mapped = mapError(raw);
+      expect(mapped).toBeInstanceOf(InvalidArgumentError);
+      expect(mapped.message).toBe(raw.message);
+      expect(mapped.message).not.toBe("");
+      expect(mapped.cause).toBe(raw);
+    });
+
+    it("omits the Connect code prefix in mapWriteError for DataLoss", () => {
+      const wire = "incomplete write: sandbox wrote 2 of 4 bytes";
+      const raw = connectErr(Code.DataLoss, wire);
+      const mapped = mapWriteError(raw);
+      expect(mapped).toBeInstanceOf(IncompleteWriteError);
+      expect(mapped.message).toBe(wire);
+      expect(mapped.cause).toBe(raw);
+    });
+
     it("keeps a GOAWAY-cut stream's InvalidArgument 'protocol error' a plain SandboxError", () => {
       const mapped = mapError(connectErr(Code.InvalidArgument, "protocol error: incomplete envelope: unexpected EOF"));
       expect(mapped).not.toBeInstanceOf(InvalidArgumentError);
@@ -481,6 +510,7 @@ describe("FileTooLargeError", () => {
     expect(tooLarge.operation).toBe("ReadFile");
     expect(tooLarge.sizeBytes).toBe(1100000000n);
     expect(tooLarge.maxBytes).toBe(33554432n);
+    expect(tooLarge.message).toBe(fileTooLargeWireText);
     expect(tooLarge.name).toBe("FileTooLargeError");
   });
 

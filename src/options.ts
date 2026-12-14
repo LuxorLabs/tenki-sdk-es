@@ -90,6 +90,10 @@ export interface CreateOptions {
    */
   diskSizeGb?: number;
   metadata?: Record<string, string>;
+  /**
+   * At most 20 tags. Each is trimmed and lowercased, then must be at most 32 characters of
+   * a-z, 0-9, `_`, `:`, `.` or `-`, starting with a letter or digit.
+   */
   tags?: string[];
   env?: Record<string, string>;
   /** Public keys installed in the sandbox; Luxor gateway auth also requires issueSandboxSSHCert. */
