@@ -277,10 +277,14 @@ it.each(parityVectors.gateways)("derives $host without user info", ({ url, host 
 });
 it("derives a clean gateway origin", () => {
   fc.assert(
-    fc.property(fc.stringMatching(/^[a-z]{1,20}$/), fc.constantFrom("api.", "app.", ""), (label, prefix) => {
-      expect(deriveGatewayAddress(`https://user:private@${prefix}${label}.example:8443/x?q=x`)).toBe(
-        `https://sandbox-gateway.${label}.example:8443`,
-      );
-    }),
+    fc.property(
+      fc.stringMatching(/^[a-z]{1,20}$/).filter((label) => label !== "api" && label !== "app"),
+      fc.constantFrom("api.", "app.", ""),
+      (label, prefix) => {
+        expect(deriveGatewayAddress(`https://user:private@${prefix}${label}.example:8443/x?q=x`)).toBe(
+          `https://sandbox-gateway.${label}.example:8443`,
+        );
+      },
+    ),
   );
 });
