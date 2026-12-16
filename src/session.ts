@@ -530,6 +530,14 @@ export class Session implements SessionHandle, AsyncDisposable {
       }
     }
     if (!this.dataPlaneClient) await this.renewDataPlaneCredential();
+    // The session moved to another host after its credential was issued: get one for the endpoint it serves on now.
+    if (
+      this.dataPlaneClient &&
+      this.dataPlaneCredential &&
+      !this.dataPlaneCredential.currentFor(this.dataPlaneEndpoint).bound
+    ) {
+      await this.renewDataPlaneCredential();
+    }
     if (verifyServing && this.dataPlaneClient) await this.ensureDataPlaneServing(this.dataPlaneClient);
     return this.dataPlaneClient;
   }

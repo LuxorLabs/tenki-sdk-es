@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import { createDataPlaneClient, DataPlaneCredentialManager } from "../src/data-plane.js";
 import {
+  CreateSessionCredentialResponseSchema,
+  DataPlaneRouteStatus,
   SandboxSessionSchema,
   SessionCredentialSchema,
   SessionState,
@@ -158,5 +160,63 @@ describe("Session.close", () => {
     await expect(session.close()).rejects.toThrow();
     await expect(session.close()).resolves.toBeUndefined();
     expect(terminateSession).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("data plane after the session moves to another node", () => {
+  function makeFailedOverSession() {
+    const createSessionCredential = vi.fn(async () =>
+      create(CreateSessionCredentialResponseSchema, {
+        dataPlaneEndpoint: NODE_B,
+        credential: credential("cred-for-node-B"),
+        routeStatus: DataPlaneRouteStatus.VERIFIED,
+      }),
+    );
+    const terminateSession = vi.fn(async () =>
+      create(TerminateSessionResponseSchema, {
+        session: create(SandboxSessionSchema, { id: "session-1", state: SessionState.TERMINATED }),
+      }),
+    );
+    const proto = create(SandboxSessionSchema, { id: "session-1", state: SessionState.CREATING });
+    const session = new Session(
+      { createSessionCredential, terminateSession } as never,
+      proto,
+      "tk_test",
+      "wss://gateway.tenki.test",
+    );
+    const apply = (endpoint: string, cred?: ReturnType<typeof credential>) =>
+      (
+        session as never as { applyDataPlaneResponse: (e?: string, c?: unknown, r?: DataPlaneRouteStatus) => void }
+      ).applyDataPlaneResponse(endpoint, cred, DataPlaneRouteStatus.VERIFIED);
+    const credentials = () =>
+      (session as never as { dataPlaneCredential: DataPlaneCredentialManager }).dataPlaneCredential;
+    return { session, createSessionCredential, apply, credentials };
+  }
+
+  it("requests a credential for the new endpoint instead of refusing the call", async () => {
+    const { session, createSessionCredential, apply, credentials } = makeFailedOverSession();
+    apply(NODE_A, credential("cred-for-node-A"));
+    apply(NODE_B);
+    expect(credentials().currentFor(NODE_B).bound).toBe(false);
+
+    await session.ensureDataPlane(false);
+
+    expect(createSessionCredential).toHaveBeenCalledTimes(1);
+    const current = credentials().currentFor(NODE_B);
+    expect(current.bound && current.credential).toBe("cred-for-node-B");
+    await session.close();
+  });
+
+  it("keeps the credential when the endpoint did not change", async () => {
+    const { session, createSessionCredential, apply, credentials } = makeFailedOverSession();
+    apply(NODE_A, credential("cred-for-node-A"));
+    apply(NODE_A);
+
+    await session.ensureDataPlane(false);
+
+    expect(createSessionCredential).not.toHaveBeenCalled();
+    const current = credentials().currentFor(NODE_A);
+    expect(current.bound && current.credential).toBe("cred-for-node-A");
+    await session.close();
   });
 });
