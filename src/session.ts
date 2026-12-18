@@ -327,6 +327,7 @@ export class Session implements SessionHandle, AsyncDisposable {
   terminalError?: string;
   runtimeState: RuntimeState;
   guestControlDenied: boolean;
+  zeroDataRetention: boolean;
   private runtimeSecretsPresent: boolean;
   get hasRuntimeSecrets(): boolean {
     return this.runtimeSecretsPresent;
@@ -423,6 +424,7 @@ export class Session implements SessionHandle, AsyncDisposable {
     this.terminalError = proto.terminalError || undefined;
     this.runtimeState = templateRuntimeStateFromProto(proto.runtimeState);
     this.guestControlDenied = proto.guestControlDenied ?? false;
+    this.zeroDataRetention = proto.zeroDataRetention ?? false;
     this.runtimeSecretsPresent = proto.hasRuntimeSecrets;
     this.runtimeError = proto.runtimeError || undefined;
     this.sticky = proto.sticky;
@@ -477,6 +479,7 @@ export class Session implements SessionHandle, AsyncDisposable {
       terminalError: this.terminalError,
       runtimeState: this.runtimeState,
       guestControlDenied: this.guestControlDenied,
+      zeroDataRetention: this.zeroDataRetention,
       hasRuntimeSecrets: this.hasRuntimeSecrets,
       runtimeError: this.runtimeError,
       sticky: this.sticky,
@@ -786,6 +789,7 @@ export class Session implements SessionHandle, AsyncDisposable {
     this.terminalError = proto.terminalError || undefined;
     this.runtimeState = templateRuntimeStateFromProto(proto.runtimeState);
     this.guestControlDenied = proto.guestControlDenied ?? false;
+    this.zeroDataRetention = proto.zeroDataRetention ?? false;
     this.runtimeSecretsPresent = proto.hasRuntimeSecrets;
     this.runtimeError = proto.runtimeError || undefined;
     this.sticky = proto.sticky;
