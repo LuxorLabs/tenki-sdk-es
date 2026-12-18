@@ -916,7 +916,7 @@ describe("TenkiSandbox client TLS options", () => {
         tailnet: { authKey: new TailnetAuthKey("tskey-auth-secret"), exitPolicy },
       });
 
-      expect(createSession.mock.calls[0]?.[0].tailnet?.exitPolicy).toBe(TailnetExitPolicy.TENKI_ALLOWLIST);
+      expect(createSession.mock.calls[0]?.[0].tailnet?.exitPolicy).toBe(TailnetExitPolicy.LUXOR_ALLOWLIST);
     },
   );
 

@@ -136,7 +136,7 @@ function exitPolicyToProto(policy: TailnetExitPolicy | undefined): ProtoTailnetE
       return ProtoTailnetExitPolicy.UNSPECIFIED;
     case "luxor_allowlist":
     case "tenki_allowlist":
-      return ProtoTailnetExitPolicy.TENKI_ALLOWLIST;
+      return ProtoTailnetExitPolicy.LUXOR_ALLOWLIST;
     case "exit_node_managed":
       return ProtoTailnetExitPolicy.EXIT_NODE_MANAGED;
     default:
