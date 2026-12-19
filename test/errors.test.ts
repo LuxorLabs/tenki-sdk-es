@@ -87,6 +87,9 @@ describe("container image errors", () => {
     expect(rpcError(Code.FailedPrecondition, "IMAGE_REGISTRY_BLOCKED: blocked")).toBeInstanceOf(
       ContainerImagePullFailedError,
     );
+    expect(rpcError(Code.FailedPrecondition, "IMAGE_REGISTRY_AUTH_FAILED: the registry rejected it")).toBeInstanceOf(
+      ContainerImagePullFailedError,
+    );
     expect(rpcError(Code.Unavailable, "IMAGE_REGISTRY_UNAVAILABLE: could not resolve x")).toBeInstanceOf(
       UnavailableError,
     );
