@@ -120,6 +120,10 @@ export interface TemplateBuildProvenance {
   buildSecretKeys?: string[];
   /** The default user the build recorded for sessions from its image. */
   defaultUser?: string;
+  /** Normalized container image reference, e.g. index.docker.io/library/ubuntu:24.04. */
+  containerImageRef?: string;
+  /** linux/amd64 manifest digest the build pulled for containerImageRef. */
+  containerImageDigest?: string;
 }
 
 export interface TemplateBuildFailure {
@@ -199,6 +203,8 @@ export function templateBuildFromProto(proto: ProtoTemplateBuild | undefined): T
           resolvedGitCommitSha: proto.provenance.resolvedGitCommitSha,
           buildSecretKeys: [...proto.provenance.buildSecretKeys],
           defaultUser: proto.provenance.defaultUser || undefined,
+          containerImageRef: proto.provenance.containerImageRef,
+          containerImageDigest: proto.provenance.containerImageDigest,
         }
       : undefined,
     failure: proto.failure

@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TenkiSandbox } from "../src/client.js";
-import { InvalidTemplateSpecError, TemplateBuildFailedError } from "../src/errors.js";
+import { ContainerImageTooLargeError, InvalidTemplateSpecError, TemplateBuildFailedError } from "../src/errors.js";
 import { RegistryImageSchema } from "../src/internal/proto/tenki/sandbox/v1/registry_pb.js";
 import {
   CreateSessionResponseSchema,
@@ -358,6 +358,31 @@ describe("TenkiSandbox template APIs", () => {
       id: "build-1",
       state: "FAILED",
       failure: { code: "STEP_FAILED" },
+    });
+  });
+
+  it("throws a typed container image error and surfaces the resolved digest", async () => {
+    const digest = "sha256:" + "d".repeat(64);
+    const failed = create(TemplateBuildSchema, {
+      id: "build-1",
+      templateId: "template-1",
+      state: TemplateBuildState.FAILED,
+      provenance: { containerImageRef: "index.docker.io/library/ubuntu:24.04", containerImageDigest: digest },
+      failure: { code: "IMAGE_TOO_LARGE", message: "the image is larger than the 10 GiB limit" },
+    });
+    const rpcClient = {
+      getTemplateBuild: vi.fn(async () => create(GetTemplateBuildResponseSchema, { build: failed })),
+    };
+
+    const err = await makeSdk(rpcClient)
+      .waitForTemplateBuild("build-1")
+      .catch((caught: unknown) => caught);
+
+    expect(err).toBeInstanceOf(ContainerImageTooLargeError);
+    expect(err).toBeInstanceOf(TemplateBuildFailedError);
+    expect((err as ContainerImageTooLargeError).build?.provenance).toMatchObject({
+      containerImageRef: "index.docker.io/library/ubuntu:24.04",
+      containerImageDigest: digest,
     });
   });
 

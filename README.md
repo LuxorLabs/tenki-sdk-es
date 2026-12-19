@@ -736,6 +736,29 @@ const memorySpec = new TemplateSpec()
   });
 ```
 
+### Container images
+
+`fromContainerImage(ref, { platform, user, env })` bases a template on a public OCI image such as `ubuntu:24.04` or `python:3.12-slim` (`fromImage` keeps selecting a Luxor image). Only `linux/amd64` is supported. Steps, exec and the start command run as the image's `USER` (or `user`) with its `ENV` and `WORKDIR`; `env` adds variables to that environment, like a Dockerfile `ENV` (`runtimeEnv` reaches only the start command). `startFromImage()` runs its `ENTRYPOINT` and `CMD`. A Git context is optional.
+
+```typescript
+import { ContainerImageError, TemplateSpec } from "@luxorai/sandbox";
+
+const spec = new TemplateSpec().fromContainerImage("ubuntu:24.04").run("apt-get update && apt-get install -y curl");
+const template = await sandbox.createTemplate({ name: "ubuntu-curl", spec });
+
+try {
+  const build = await sandbox.buildTemplate(template, { waitForCompletion: true });
+  console.log(build.provenance?.containerImageDigest); // sha256:... the tag resolved to
+  const session = await sandbox.create({ image: build.image });
+  console.log((await session.run(["cat", "/etc/os-release"])).stdout);
+} catch (err) {
+  if (err instanceof ContainerImageError) console.error(err.name, err.code); // e.g. ContainerImagePullFailedError IMAGE_NOT_FOUND
+  throw err;
+}
+```
+
+Container image failures extend `TemplateBuildFailedError` and carry the server's `code`: `ContainerImageUnsupportedError` (no shell, not linux/amd64, unsupported manifest or layer), `ContainerImageTooLargeError` (over the image size limit or the template disk) and `ContainerImagePullFailedError` (not found, unauthorized, blocked registry, digest mismatch). `build` is set when the build had started; a registry outage throws the retryable `UnavailableError`.
+
 Specs round-trip through strict authored JSON with `JSON.stringify(spec)` / `TemplateSpec.fromJSON(json)`. Enum fields use short lowercase values: checkout `mode` is `"contents"` or `"directory"`; runtime `runAt`, `restartPolicy`, and `snapshotMode` use values such as `"build"`, `"on-failure"`, and `"memory"`. Existing full protobuf enum names remain accepted, unknown fields are rejected, and the canonical spec hash is computed server-side only.
 
 ## SSH

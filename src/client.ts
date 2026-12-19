@@ -39,7 +39,7 @@ import {
   SessionTerminatedError,
   SnapshotNotFoundError,
   SnapshotWaitTimeoutError,
-  TemplateBuildFailedError,
+  templateBuildFailedError,
   TemplateRuntimeFailedError,
   VolumeSyncPendingError,
   WaitReadyFailedError,
@@ -1723,10 +1723,7 @@ export class TenkiSandbox implements AsyncDisposable {
       }
       if (current.state === "READY") return current;
       if (current.state === "FAILED") {
-        throw new TemplateBuildFailedError(
-          current.failure?.message || current.error || "template build failed",
-          current,
-        );
+        throw templateBuildFailedError(current);
       }
       await sleep(pollBackoffMs(attempt), options.signal);
       attempt++;

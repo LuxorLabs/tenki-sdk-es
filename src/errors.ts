@@ -198,11 +198,64 @@ export class TemplateBuildFailedError extends SandboxError {
     options?: ErrorOptions,
   ) {
     const build = buildOrOptions && "state" in buildOrOptions ? buildOrOptions : undefined;
-    const errorOptions = build ? options : (buildOrOptions as ErrorOptions | undefined);
+    const errorOptions = options ?? (build ? undefined : (buildOrOptions as ErrorOptions | undefined));
     super(message, errorOptions);
     this.build = build;
   }
 }
+/** The container image base failed to resolve, pull or convert; `code` is the server's IMAGE_* failure code. */
+export class ContainerImageError extends TemplateBuildFailedError {
+  name = "ContainerImageError";
+  readonly code: string;
+
+  constructor(message: string, code: string, build?: import("./template.js").TemplateBuild, options?: ErrorOptions) {
+    super(message, build, options);
+    this.code = code;
+  }
+}
+/** The image cannot boot as a sandbox: no shell, not linux/amd64, or an unsupported manifest or layer. */
+export class ContainerImageUnsupportedError extends ContainerImageError {
+  name = "ContainerImageUnsupportedError";
+}
+/** The image exceeds the image size limit or the template's disk. */
+export class ContainerImageTooLargeError extends ContainerImageError {
+  name = "ContainerImageTooLargeError";
+}
+/** The registry refused, could not find, or failed to serve the image. */
+export class ContainerImagePullFailedError extends ContainerImageError {
+  name = "ContainerImagePullFailedError";
+}
+
+// Same table as containerImageErrorKinds in errors.go and _CONTAINER_IMAGE_ERRORS in errors.py.
+const CONTAINER_IMAGE_ERRORS: Record<string, typeof ContainerImageError> = {
+  IMAGE_NO_SHELL: ContainerImageUnsupportedError,
+  IMAGE_PLATFORM_UNSUPPORTED: ContainerImageUnsupportedError,
+  IMAGE_MANIFEST_UNSUPPORTED: ContainerImageUnsupportedError,
+  IMAGE_LAYER_INVALID: ContainerImageUnsupportedError,
+  IMAGE_TOO_LARGE: ContainerImageTooLargeError,
+  IMAGE_DISK_TOO_SMALL: ContainerImageTooLargeError,
+  IMAGE_PULL_FAILED: ContainerImagePullFailedError,
+  IMAGE_NOT_FOUND: ContainerImagePullFailedError,
+  IMAGE_UNAUTHORIZED: ContainerImagePullFailedError,
+  IMAGE_REGISTRY_BLOCKED: ContainerImagePullFailedError,
+  IMAGE_DIGEST_MISMATCH: ContainerImagePullFailedError,
+};
+
+const CONTAINER_IMAGE_CODE = /^(IMAGE_[A-Z_]+): /;
+
+/** The error a FAILED build throws: a ContainerImageError subclass for container image failures. */
+export function templateBuildFailedError(build: import("./template.js").TemplateBuild): TemplateBuildFailedError {
+  const message = build.failure?.message || build.error || "template build failed";
+  const kind = build.failure ? CONTAINER_IMAGE_ERRORS[build.failure.code] : undefined;
+  return kind ? new kind(message, build.failure!.code, build) : new TemplateBuildFailedError(message, build);
+}
+
+function containerImageRpcError(err: ConnectError): ContainerImageError | undefined {
+  const code = CONTAINER_IMAGE_CODE.exec(err.rawMessage)?.[1];
+  const kind = code ? CONTAINER_IMAGE_ERRORS[code] : undefined;
+  return kind ? new kind(err.rawMessage, code!, undefined, { cause: err }) : undefined;
+}
+
 export class TemplateBuildInProgressError extends SandboxError {
   name = "TemplateBuildInProgressError";
 }
@@ -384,6 +437,11 @@ export function mapError(err: unknown): SandboxError {
   const legacyGuest = LEGACY_GUEST_UNKNOWN_REQUEST.exec(message);
   if (legacyGuest) {
     return new CapabilityUnavailableError(legacyGuest[1]!, message, { cause: connectErr });
+  }
+
+  if (connectErr.code === Code.FailedPrecondition) {
+    const imageErr = containerImageRpcError(connectErr);
+    if (imageErr) return imageErr;
   }
 
   const msg = message.toLowerCase();

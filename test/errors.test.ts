@@ -6,6 +6,10 @@ import {
   CapabilityUnavailableError,
   CapacityUnavailableError,
   CommandTimeoutError,
+  ContainerImageError,
+  ContainerImagePullFailedError,
+  ContainerImageTooLargeError,
+  ContainerImageUnsupportedError,
   DataPlaneNotReadyError,
   FileNotFoundError,
   FileTooLargeError,
@@ -34,6 +38,7 @@ import {
   StorageConnectionNotFoundError,
   StorageMountAttachCancelledError,
   StorageMountNotFoundError,
+  templateBuildFailedError,
   TemplateBuildFailedError,
   TemplateBuildInProgressError,
   TemplateBuildNotFoundError,
@@ -61,6 +66,52 @@ import {
   UnavailableError as PublicUnavailableError,
 } from "../src/index.js";
 import { parityVectors } from "./parity-vectors.js";
+
+describe("container image errors", () => {
+  const rpcError = (code: Code, message: string) => mapError(new ConnectError(message, code));
+
+  it("maps BuildTemplate image rejections by failure code", () => {
+    const cause = new ConnectError(
+      "IMAGE_NOT_FOUND: index.docker.io/library/nope:1 was not found",
+      Code.FailedPrecondition,
+    );
+    const pull = mapError(cause);
+    expect(pull.cause).toBe(cause);
+    expect(pull).toBeInstanceOf(ContainerImagePullFailedError);
+    expect(pull).toBeInstanceOf(TemplateBuildFailedError);
+    expect((pull as ContainerImageError).code).toBe("IMAGE_NOT_FOUND");
+    expect((pull as ContainerImageError).build).toBeUndefined();
+    expect(rpcError(Code.FailedPrecondition, "IMAGE_PLATFORM_UNSUPPORTED: no linux/amd64 image")).toBeInstanceOf(
+      ContainerImageUnsupportedError,
+    );
+    expect(rpcError(Code.FailedPrecondition, "IMAGE_REGISTRY_BLOCKED: blocked")).toBeInstanceOf(
+      ContainerImagePullFailedError,
+    );
+    expect(rpcError(Code.Unavailable, "IMAGE_REGISTRY_UNAVAILABLE: could not resolve x")).toBeInstanceOf(
+      UnavailableError,
+    );
+    expect(rpcError(Code.FailedPrecondition, "IMAGE_SOMETHING_NEW: x")).toBeInstanceOf(InvalidStateError);
+  });
+
+  it("maps failed builds by failure code and keeps TemplateBuildFailedError", () => {
+    const failedBuild = (code: string, message: string) =>
+      templateBuildFailedError({ state: "FAILED", error: "", failure: { code, message } } as never);
+
+    const tooLarge = failedBuild("IMAGE_TOO_LARGE", "the image is larger than the 10 GiB limit");
+    expect(tooLarge).toBeInstanceOf(ContainerImageTooLargeError);
+    expect(tooLarge).toBeInstanceOf(TemplateBuildFailedError);
+    expect(tooLarge.message).toBe("the image is larger than the 10 GiB limit");
+    expect((tooLarge as ContainerImageError).code).toBe("IMAGE_TOO_LARGE");
+    expect(tooLarge.build?.failure?.code).toBe("IMAGE_TOO_LARGE");
+    expect(failedBuild("IMAGE_DISK_TOO_SMALL", "x")).toBeInstanceOf(ContainerImageTooLargeError);
+    expect(failedBuild("IMAGE_NO_SHELL", "x")).toBeInstanceOf(ContainerImageUnsupportedError);
+    expect(failedBuild("IMAGE_PULL_FAILED", "x")).toBeInstanceOf(ContainerImagePullFailedError);
+
+    const other = failedBuild("IMAGE_USER_UNKNOWN", "user app does not exist");
+    expect(other).toBeInstanceOf(TemplateBuildFailedError);
+    expect(other).not.toBeInstanceOf(ContainerImageError);
+  });
+});
 
 describe("mapError", () => {
   it("exports InvalidArgumentError and UnavailableError from the package entrypoint", () => {

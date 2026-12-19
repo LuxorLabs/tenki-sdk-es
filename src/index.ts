@@ -123,6 +123,7 @@ export type {
 } from "./template.js";
 export { TemplateSpec, TEMPLATE_SPEC_VERSION, TEMPLATE_SPEC_VERSION_LUXOR } from "./template-spec.js";
 export type {
+  ContainerImageOptions,
   GitContextOptions,
   TemplateMkdirOptions,
   TemplateProcessComposeOptions,
@@ -230,6 +231,10 @@ export {
   TemplateExistsError,
   TemplateBuildNotFoundError,
   TemplateBuildFailedError,
+  ContainerImageError,
+  ContainerImageUnsupportedError,
+  ContainerImageTooLargeError,
+  ContainerImagePullFailedError,
   TemplateBuildInProgressError,
   TemplateRuntimeFailedError,
   WaitReadyFailedError,

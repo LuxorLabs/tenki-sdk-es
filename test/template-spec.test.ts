@@ -119,6 +119,39 @@ describe("TemplateSpec", () => {
     expect(spec.validate()).toEqual([]);
   });
 
+  it("bases a spec on a container image without changing fromImage", () => {
+    const spec = new TemplateSpec()
+      .fromContainerImage(" ubuntu:24.04 ", { platform: "linux/amd64", user: "app", env: { APP_MODE: "template" } })
+      .run("apt-get update");
+    // Same document as the Go and Python container image serialization tests.
+    expect(JSON.stringify(spec.toJSON())).toBe(
+      '{"specVersion":"tenki.template.v1","base":{"containerImage":{"ref":"ubuntu:24.04","platform":"linux/amd64","user":"app","env":{"APP_MODE":"template"}}},"steps":[{"run":{"command":"apt-get update"}}]}',
+    );
+    expect(spec.validate()).toEqual([]);
+    expect(TemplateSpec.fromJSON(JSON.stringify(spec)).toJSON()).toEqual(spec.toJSON());
+
+    expect(new TemplateSpec().fromContainerImage("ubuntu:24.04").toJSON()).toEqual({
+      specVersion: "tenki.template.v1",
+      base: { containerImage: { ref: "ubuntu:24.04" } },
+    });
+    expect(new TemplateSpec().fromContainerImage(" ").validate()).toContainEqual({
+      field: "base.containerImage.ref",
+      message: "container image reference must not be empty",
+    });
+    for (const env of [{ "1BAD": "v" }, { A: "v".repeat(8193) }, { A: "a\0b" }]) {
+      expect(
+        new TemplateSpec()
+          .fromContainerImage("ubuntu:24.04", { env })
+          .validate()
+          .map((violation) => violation.field),
+      ).toEqual(["base.containerImage.env"]);
+    }
+    expect(new TemplateSpec().fromImage("ubuntu:24.04").toJSON()).toEqual({
+      specVersion: "tenki.template.v1",
+      base: { image: "ubuntu:24.04" },
+    });
+  });
+
   it("starts the container image's ENTRYPOINT and CMD", () => {
     const base = TemplateSpec.fromJSON({
       specVersion: "tenki.template.v1",

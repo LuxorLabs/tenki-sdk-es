@@ -15,6 +15,7 @@ import {
   TemplateBuildSpecSchema,
   TemplateCheckoutMode,
   TemplateCheckoutSchema,
+  TemplateContainerImageSchema,
   TemplateContextSchema,
   TemplateCopyStepSchema,
   TemplateExecReadyCheckSchema,
@@ -55,6 +56,15 @@ function validTemplateUser(user: string): boolean {
 
 /** Default readiness deadline applied when a shorthand check list omits one. */
 const DEFAULT_READY_TIMEOUT_SECONDS = 60;
+
+export interface ContainerImageOptions {
+  /** Only "linux/amd64" is supported; omitted means linux/amd64. */
+  platform?: string;
+  /** Replaces the image's USER for exec, build steps and the start command: a name, uid, name:group or uid:gid. */
+  user?: string;
+  /** Added to the image's ENV, replacing variables of the same name, for build steps, the start command and every command run in the sandbox. */
+  env?: Record<string, string>;
+}
 
 export interface GitContextOptions {
   repo: string;
@@ -281,10 +291,30 @@ export class TemplateSpec {
     return normalizeAuthoredEnums(toJson(TemplateBuildSpecSchema, this.proto), true);
   }
 
-  /** Base on a Luxor-managed image ID or qualified Luxor registry ref. */
+  /** Base on a Luxor-managed image ID or qualified Luxor registry ref; see fromContainerImage for OCI images. */
   fromImage(image: string): TemplateSpec {
     return this.update((p) => {
       p.base = create(TemplateBaseSchema, { source: { case: "image", value: image.trim() } });
+    });
+  }
+
+  /**
+   * Base on a public OCI image such as "ubuntu:24.04" or "ghcr.io/acme/env@sha256:..."; the build pins tags to a digest.
+   * Steps, exec and the start command run as the image's USER (or `options.user`) with its ENV (plus `options.env`) and WORKDIR.
+   */
+  fromContainerImage(ref: string, options?: ContainerImageOptions): TemplateSpec {
+    return this.update((p) => {
+      p.base = create(TemplateBaseSchema, {
+        source: {
+          case: "containerImage",
+          value: create(TemplateContainerImageSchema, {
+            ref: ref.trim(),
+            platform: options?.platform?.trim() ?? "",
+            user: options?.user?.trim() ?? "",
+            env: { ...options?.env },
+          }),
+        },
+      });
     });
   }
 
@@ -488,6 +518,11 @@ export class TemplateSpec {
       v.push({ field: "base", message: "exactly one base source is required" });
     } else if (p.base.source.case === "image" && p.base.source.value.trim() === "") {
       v.push({ field: "base.image", message: "image must not be empty" });
+    } else if (p.base.source.case === "containerImage") {
+      if (p.base.source.value.ref.trim() === "") {
+        v.push({ field: "base.containerImage.ref", message: "container image reference must not be empty" });
+      }
+      validateContainerImageEnv(p.base.source.value.env, v);
     } else if (p.base.source.case === "templateId" && !UUID_RE.test(p.base.source.value)) {
       v.push({ field: "base.templateId", message: "template_id must be a UUID" });
     } else if (p.base.source.case === "snapshotId" && !UUID_RE.test(p.base.source.value)) {
@@ -739,6 +774,30 @@ function validateCommandOrArgv(
   value.argv.forEach((arg, i) => {
     if (arg === "") v.push({ field: `${field}.argv[${i}]`, message: "argv entries must not be empty" });
   });
+}
+
+function validateContainerImageEnv(env: Record<string, string>, v: TemplateSpecViolation[]): void {
+  const entries = Object.entries(env);
+  if (entries.length > 64) {
+    v.push({
+      field: "base.containerImage.env",
+      message: "at most 64 container image environment variables are supported",
+    });
+  }
+  for (const [key, value] of entries) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(key)) {
+      v.push({
+        field: "base.containerImage.env",
+        message: `environment name ${JSON.stringify(key)} must match [A-Za-z_][A-Za-z0-9_]* and be at most 128 characters`,
+      });
+    }
+    if (new TextEncoder().encode(value).length > 8192 || value.includes("\0")) {
+      v.push({
+        field: "base.containerImage.env",
+        message: `environment value for ${JSON.stringify(key)} must be at most 8192 bytes without NUL`,
+      });
+    }
+  }
 }
 
 function validateStep(step: TemplateStep, index: number, hasContext: boolean, v: TemplateSpecViolation[]): void {
