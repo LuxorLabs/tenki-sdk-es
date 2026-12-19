@@ -19,6 +19,7 @@ import {
   GetTemplateContextRequestSchema,
   UploadTemplateContextPartRequestSchema,
   type TemplateContextArchive as ProtoTemplateContextArchive,
+  type TemplateDockerfile,
 } from "./internal/proto/tenki/sandbox/v1/template_pb.js";
 
 /** mtime of every archived entry (2000-01-01T00:00:00Z), so the archive hash depends only on content. */
@@ -51,6 +52,7 @@ export async function uploadTemplateContext(
   rpc: Client<typeof SandboxService>,
   local: LocalContext,
   workspaceId: string,
+  dockerfile?: TemplateDockerfile,
 ): Promise<TemplateContextArchive> {
   const file = path.join(tmpdir(), `luxor-build-context-${randomUUID()}.tar.gz`);
   let handle: FileHandle | undefined;
@@ -68,7 +70,13 @@ export async function uploadTemplateContext(
     }
     try {
       const begun = await rpc.beginTemplateContextUpload(
-        create(BeginTemplateContextUploadRequestSchema, { workspaceId, sha256, sizeBytes: BigInt(sizeBytes) }),
+        // The server checks the Dockerfile first, so a rejected one uploads nothing.
+        create(BeginTemplateContextUploadRequestSchema, {
+          workspaceId,
+          sha256,
+          sizeBytes: BigInt(sizeBytes),
+          dockerfile,
+        }),
       );
       if (!begun.uploadId) return templateContextArchiveFromProto(begun.context, false);
       const partSize = Number(begun.partSizeBytes);

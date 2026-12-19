@@ -777,6 +777,20 @@ try {
 
 Container image failures extend `TemplateBuildFailedError` and carry the server's `code`: `ContainerImageUnsupportedError` (no shell, not linux/amd64, unsupported manifest or layer), `ContainerImageTooLargeError` (over the image size limit or the template disk) and `ContainerImagePullFailedError` (not found, unauthorized, blocked registry, digest mismatch). `build` is set when the build had started; a registry outage throws the retryable `UnavailableError`.
 
+### Dockerfiles
+
+If the Dockerfile cannot be read, `fromDockerfile` throws `InvalidTemplateSpecError` before the spec is submitted.
+
+`fromDockerfile(pathOrContent, { context, buildArgs, credential })` builds a template from a single-stage Dockerfile, given as a path or as its text. `FROM` becomes the container image base; `RUN`, `COPY`, `ADD` and `WORKDIR` run in order with the `USER`, `ENV` and `SHELL` in effect at their line; `CMD` or `ENTRYPOINT` becomes the start command. When the Dockerfile has `COPY` or `ADD`, `context` (default: the Dockerfile's directory) is uploaded honouring `.dockerignore`. `buildArgs` set `ARG` values and are stored with the template, so pass secrets as `buildSecrets`, which `RUN` sees as environment variables. `credential` names the registry credential to pull a private `FROM` image with, as for `fromContainerImage`. Instructions that cannot be translated (multi-stage builds, `ADD <url>`, `ONBUILD`, `HEALTHCHECK`, `RUN --mount`) are rejected with their line number; `EXPOSE`, `LABEL`, `VOLUME` and `STOPSIGNAL` are ignored with a warning.
+
+JSON preserves the Dockerfile text and any uploaded archive digest. Local paths stay on this machine. After importing a spec that uses `COPY` or `ADD`, use `withLocalContext` to select a directory or `withUploadedContext` to attach an archive if the spec has no digest.
+
+```typescript
+const spec = new TemplateSpec().fromDockerfile("./Dockerfile", { buildArgs: { NODE_VERSION: "22" } });
+const template = await sandbox.createTemplate({ name: "web", spec });
+await sandbox.buildTemplate(template, { buildSecrets: { NPM_TOKEN: token }, waitForCompletion: true });
+```
+
 Specs round-trip through strict authored JSON with `JSON.stringify(spec)` / `TemplateSpec.fromJSON(json)`. Enum fields use short lowercase values: checkout `mode` is `"contents"` or `"directory"`; runtime `runAt`, `restartPolicy`, and `snapshotMode` use values such as `"build"`, `"on-failure"`, and `"memory"`. Existing full protobuf enum names remain accepted, unknown fields are rejected, and the canonical spec hash is computed server-side only.
 
 ## SSH

@@ -1,3 +1,5 @@
+import { closeSync, constants, fstatSync, openSync, readSync, statSync, type Stats } from "node:fs";
+import path from "node:path";
 import { clone, create, fromJson, toJson, type JsonValue } from "@bufbuild/protobuf";
 
 import { InvalidTemplateSpecError, TemplateSpecValidationError } from "./errors.js";
@@ -18,6 +20,7 @@ import {
   TemplateContainerImageSchema,
   TemplateContextSchema,
   TemplateCopyStepSchema,
+  TemplateDockerfileSchema,
   TemplateExecReadyCheckSchema,
   TemplateHTTPReadyCheckSchema,
   TemplateMakeDirStepSchema,
@@ -67,6 +70,130 @@ export interface ContainerImageOptions {
   env?: Record<string, string>;
   /** Registry credential (or its ID) to pull a private image with; omitted uses the workspace's credential for the image's registry, if any. */
   credential?: string | { id: string };
+}
+
+export interface DockerfileOptions {
+  /**
+   * Directory COPY and ADD read, uploaded when the template is created or updated. Omitted means the Dockerfile's
+   * directory, or the current directory for Dockerfile text, when the Dockerfile has COPY or ADD.
+   */
+  context?: string;
+  /** ARG values. They are stored with the template; pass secrets as build secrets instead. */
+  buildArgs?: Record<string, string>;
+  /** Registry credential (or its ID) to pull a private FROM image with; omitted uses the workspace's credential for the image's registry, if any. */
+  credential?: string | { id: string };
+}
+
+const MAX_DOCKERFILE_BYTES = 262144;
+const BUILD_ARG_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const DOCKERFILE_DIRECTIVE = /^#[ \t\f\r]*(syntax|check|escape)[ \t\f\r]*=[ \t\f\r]*(.+)$/is;
+const CONTEXT_INSTRUCTION = /^(COPY|ADD)[ \t\v\f\r]/i;
+const RUN_HEREDOC = /^RUN\p{White_Space}+(?:--(?:''|"")*\p{White_Space}+)?<<(-?)["']?([^<"' \t\f\r]+)["']?$/iu;
+
+const SHELL_LITERAL = /\\.|'[^']*'|"(?:[^"\\]|\\.)*"/g;
+const HEREDOC_WORD = /\p{White_Space}[0-9]*<<[^<\p{White_Space}]/u;
+
+// BuildKit uses Unicode whitespace, which includes U+0085 and excludes a mid-file BOM.
+function trimDockerfileSpace(value: string): string {
+  let start = 0;
+  let end = value.length;
+  while (start < end && /\p{White_Space}/u.test(value[start])) start++;
+  while (end > start && /\p{White_Space}/u.test(value[end - 1])) end--;
+  return value.slice(start, end);
+}
+
+// Match logical instructions and the single whole-command RUN heredoc supported by the server.
+export function dockerfileReadsContext(content: string): boolean {
+  let escape = "\\";
+  let directives = true;
+  let instruction = "";
+  let terminator = "";
+  let chomp = false;
+  for (const raw of content.replace(/^\uFEFF/, "").split("\n")) {
+    let length = raw.length;
+    while (raw[length - 1] === "\r") length--;
+    const line = raw.slice(0, length);
+    if (terminator) {
+      if ((chomp ? line.replace(/^\t+/, "") : line) === terminator) terminator = "";
+      continue;
+    }
+
+    const trimmed = trimDockerfileSpace(line);
+    if (directives) {
+      const directive = DOCKERFILE_DIRECTIVE.exec(trimmed);
+      directives = directive !== null;
+      if (directive?.[1].toLowerCase() === "escape" && directive[2] === "`") escape = "`";
+    }
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    let end = line.length;
+    while (line[end - 1] === " " || line[end - 1] === "\t") end--;
+    if (line[end - 1] === escape && line[end - 2] !== escape) {
+      instruction += line.slice(0, end - 1);
+      continue;
+    }
+    const command = trimDockerfileSpace(instruction + line);
+    instruction = "";
+    if (CONTEXT_INSTRUCTION.test(command)) return true;
+    const marker = RUN_HEREDOC.exec(command);
+    if (marker) {
+      chomp = marker[1] === "-";
+      terminator = marker[2];
+    } else if (/^RUN/i.test(command) && command.includes("<<")) {
+      // The server rejects embedded heredocs. Never infer an upload from their bodies.
+      if (HEREDOC_WORD.test(command.replace(SHELL_LITERAL, "_"))) return false;
+    }
+  }
+  return CONTEXT_INSTRUCTION.test(trimDockerfileSpace(instruction));
+}
+
+function credentialIdOf(credential: string | { id: string } | undefined): string {
+  return (typeof credential === "string" ? credential : credential?.id)?.trim() ?? "";
+}
+
+/** Read regular files and treat missing paths and directories as inline text. */
+function readDockerfile(pathOrContent: string): { content: string; dir: string | undefined } {
+  if (/[\r\n]/.test(pathOrContent)) return { content: pathOrContent, dir: undefined };
+  let info;
+  try {
+    info = statSync(pathOrContent);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return { content: pathOrContent, dir: undefined };
+    throw new InvalidTemplateSpecError(`read Dockerfile ${pathOrContent}: ${err instanceof Error ? err.message : err}`);
+  }
+  if (info.isDirectory()) return { content: pathOrContent, dir: undefined };
+  const tooLarge = `Dockerfile ${pathOrContent} is larger than ${MAX_DOCKERFILE_BYTES} bytes`;
+  function checkFile(info: Stats): void {
+    if (!info.isFile()) {
+      throw new InvalidTemplateSpecError(`Dockerfile ${pathOrContent} is not a regular file`);
+    }
+    if (info.size > MAX_DOCKERFILE_BYTES) {
+      throw new InvalidTemplateSpecError(tooLarge);
+    }
+  }
+
+  checkFile(info);
+  try {
+    const fd = openSync(pathOrContent, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    try {
+      checkFile(fstatSync(fd));
+      const data = Buffer.allocUnsafe(MAX_DOCKERFILE_BYTES + 1);
+      let size = 0;
+      while (size < data.length) {
+        const n = readSync(fd, data, size, data.length - size, null);
+        if (n === 0) break;
+        size += n;
+      }
+      if (size > MAX_DOCKERFILE_BYTES) {
+        throw new InvalidTemplateSpecError(tooLarge);
+      }
+      return { content: data.toString("utf8", 0, size), dir: path.dirname(pathOrContent) };
+    } finally {
+      closeSync(fd);
+    }
+  } catch (err) {
+    if (err instanceof InvalidTemplateSpecError) throw err;
+    throw new InvalidTemplateSpecError(`read Dockerfile ${pathOrContent}: ${err instanceof Error ? err.message : err}`);
+  }
 }
 
 export interface GitContextOptions {
@@ -316,12 +443,33 @@ export class TemplateSpec {
             platform: options?.platform?.trim() ?? "",
             user: options?.user?.trim() ?? "",
             env: { ...options?.env },
-            credentialId:
-              (typeof options?.credential === "string" ? options.credential : options?.credential?.id)?.trim() ?? "",
+            credentialId: credentialIdOf(options?.credential),
           }),
         },
       });
     });
+  }
+
+  /**
+   * Build from a single-stage Dockerfile, given as a path or as its text. FROM becomes the container image base, RUN,
+   * COPY, ADD and WORKDIR run in order with the USER and ENV in effect, and CMD or ENTRYPOINT becomes the start
+   * command. The server rejects instructions it cannot translate, naming their line.
+   */
+  fromDockerfile(pathOrContent: string, options?: DockerfileOptions): TemplateSpec {
+    const { content, dir } = readDockerfile(pathOrContent);
+    const next = this.update((p) => {
+      p.base = undefined;
+      p.context = undefined;
+      p.dockerfile = create(TemplateDockerfileSchema, {
+        content,
+        buildArgs: { ...options?.buildArgs },
+        credentialId: credentialIdOf(options?.credential),
+      });
+    });
+    next.local = undefined;
+    if (options?.context !== undefined) next.local = { dir: options.context };
+    else if (dockerfileReadsContext(content)) next.local = { dir };
+    return next;
   }
 
   /** Base on a parent template. */
@@ -366,7 +514,7 @@ export class TemplateSpec {
 
   /**
    * Sets the directory for copy steps. Create and update skip the upload when there are no explicit paths
-   * or copy sources.
+   * or copy sources and no Dockerfile context.
    */
   withLocalContext(local: LocalContext = {}): TemplateSpec {
     const next = this.update((p) => {
@@ -400,6 +548,7 @@ export class TemplateSpec {
     );
     if (this.local) {
       const paths = this.local.paths?.length ? [...this.local.paths] : sources;
+      if (!paths.length && dockerfileReadsContext(this.proto.dockerfile?.content ?? "")) paths.push(".");
       if (!paths.length) return undefined;
       return { dir: this.local.dir, paths, ignore: [...(this.local.ignore ?? [])] };
     }
@@ -569,8 +718,26 @@ export class TemplateSpec {
       });
     }
 
+    if (p.dockerfile) {
+      if (p.steps.length > 0) {
+        v.push({
+          field: "steps",
+          message: "steps cannot be combined with a Dockerfile: its RUN, COPY and ADD instructions are the steps",
+        });
+      }
+      if (p.workdir !== "") {
+        v.push({ field: "workdir", message: "workdir cannot be combined with a Dockerfile: use WORKDIR" });
+      }
+      if (p.context?.source?.source.case === "git") {
+        v.push({
+          field: "context.source.git",
+          message: "a Dockerfile reads an uploaded build context, not a Git context",
+        });
+      }
+      validateDockerfile(p.dockerfile, v);
+    }
     if (!p.base || p.base.source.case === undefined) {
-      v.push({ field: "base", message: "exactly one base source is required" });
+      if (!p.dockerfile) v.push({ field: "base", message: "exactly one base source is required" });
     } else if (p.base.source.case === "image" && p.base.source.value.trim() === "") {
       v.push({ field: "base.image", message: "image must not be empty" });
     } else if (p.base.source.case === "containerImage") {
@@ -838,6 +1005,37 @@ function validateCommandOrArgv(
   value.argv.forEach((arg, i) => {
     if (arg === "") v.push({ field: `${field}.argv[${i}]`, message: "argv entries must not be empty" });
   });
+}
+
+function validateDockerfile(
+  dockerfile: NonNullable<ProtoTemplateBuildSpec["dockerfile"]>,
+  v: TemplateSpecViolation[],
+): void {
+  if (dockerfile.content.trim() === "")
+    v.push({ field: "dockerfile.content", message: "Dockerfile content cannot be empty" });
+  if (new TextEncoder().encode(dockerfile.content).length > MAX_DOCKERFILE_BYTES) {
+    v.push({
+      field: "dockerfile.content",
+      message: `Dockerfile content supports at most ${MAX_DOCKERFILE_BYTES} bytes`,
+    });
+  }
+  const entries = Object.entries(dockerfile.buildArgs);
+  if (entries.length > 64)
+    v.push({ field: "dockerfile.buildArgs", message: "Dockerfile build args support at most 64 entries" });
+  for (const [key, value] of entries) {
+    if (!BUILD_ARG_KEY_RE.test(key) || key.length > 128) {
+      v.push({
+        field: "dockerfile.buildArgs",
+        message: `build arg ${JSON.stringify(key)} must match [A-Za-z_][A-Za-z0-9_]* and be at most 128 characters`,
+      });
+    }
+    if (new TextEncoder().encode(value).length > 8192) {
+      v.push({
+        field: "dockerfile.buildArgs",
+        message: `build arg ${JSON.stringify(key)} supports at most 8192 bytes`,
+      });
+    }
+  }
 }
 
 function validateContainerImageEnv(env: Record<string, string>, v: TemplateSpecViolation[]): void {

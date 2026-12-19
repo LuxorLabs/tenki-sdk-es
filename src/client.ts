@@ -212,7 +212,7 @@ import {
 import { tailnetAttachmentToProto } from "./tailnet.js";
 import type { LocalContext, TemplateContextArchive } from "./template-context.js";
 import { uploadTemplateContext } from "./template-context.js";
-import type { TemplateSpec } from "./template-spec.js";
+import { dockerfileReadsContext, type TemplateSpec } from "./template-spec.js";
 import type {
   Template,
   TemplateBuild,
@@ -1599,7 +1599,7 @@ export class TenkiSandbox implements AsyncDisposable {
   private async withUploadedLocalContext(spec: TemplateSpec, workspaceId: string): Promise<TemplateSpec> {
     const local = spec.localContextToUpload();
     if (!local) return spec;
-    const archive = await uploadTemplateContext(this.rpcClient, local, workspaceId);
+    const archive = await uploadTemplateContext(this.rpcClient, local, workspaceId, spec.toProto().dockerfile);
     return spec.withUploadedContext(archive.sha256);
   }
 
@@ -1883,8 +1883,17 @@ function assertNoLegacyTemplateFields<T extends object>(options: T, legacyFields
 
 function assertValidTemplateSpec(spec: TemplateSpec): void {
   const violations = spec.validate();
-  if (violations.length === 0) return;
-  throw new TemplateSpecValidationError(violations);
+  if (violations.length) throw new TemplateSpecValidationError(violations);
+  const { context, dockerfile } = spec.toProto();
+  if (dockerfile && !context && !spec.localContextToUpload() && dockerfileReadsContext(dockerfile.content)) {
+    throw new TemplateSpecValidationError([
+      {
+        field: "context",
+        message:
+          "Dockerfile COPY and ADD require a build context. Use withLocalContext or withUploadedContext after importing the spec.",
+      },
+    ]);
+  }
 }
 
 // Strict, so a 36-character ref with four dashes, such as ws/image-alpine-3-19-87dddae56e14, stays a ref.

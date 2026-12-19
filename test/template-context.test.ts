@@ -324,6 +324,35 @@ function contextUploadServer() {
 }
 
 describe("TenkiSandbox template build context upload", () => {
+  it.each(["COPY", "ADD"])("requires context before submitting an imported Dockerfile with %s", async (op) => {
+    const { sdk, rpcClient, stored, created } = contextUploadServer();
+    const dir = writeContextFiles({ app: "hello", Dockerfile: "FROM alpine\n" + op + " app /app\n" });
+    const original = new TemplateSpec().fromDockerfile(path.join(dir, "Dockerfile"));
+    expect(JSON.stringify(original)).not.toContain(dir);
+    const imported = TemplateSpec.fromJSON(JSON.stringify(original));
+    for (const spec of [imported, TemplateSpec.fromProto(original.toProto())]) {
+      expect(spec.validate()).toEqual([]);
+      expect(spec.localContextToUpload()).toBeUndefined();
+      await expect(sdk.createTemplate({ name: "app", spec })).rejects.toThrow(/withLocalContext/);
+      await expect(sdk.updateTemplate("template-1", { spec })).rejects.toThrow(/withUploadedContext/);
+    }
+    expect(rpcClient.getTemplate).not.toHaveBeenCalled();
+    expect(rpcClient.getTemplateContext).not.toHaveBeenCalled();
+    expect(rpcClient.createTemplate).not.toHaveBeenCalled();
+    expect(rpcClient.updateTemplate).not.toHaveBeenCalled();
+    await sdk.createTemplate({ name: "app", spec: imported.withLocalContext({ dir }) });
+    const [[digest, data]] = [...stored];
+    expect(archiveEntries(data).map((entry) => entry.name)).toContain("app");
+    expect(created[0]?.builderSpec?.context?.source?.source).toMatchObject({
+      case: "upload",
+      value: { sha256: digest },
+    });
+    const uploaded = TemplateSpec.fromJSON(JSON.stringify(imported.withUploadedContext(digest)));
+    await sdk.updateTemplate("template-1", { spec: uploaded });
+    expect(rpcClient.getTemplate).not.toHaveBeenCalled();
+    expect(rpcClient.updateTemplate).toHaveBeenCalledWith(expect.objectContaining({ builderSpec: uploaded.toProto() }));
+  });
+
   it("skips context lookup and upload on create and update without selected paths or copies", async () => {
     const { sdk, rpcClient, created } = contextUploadServer();
     const dir = writeContextFiles({ unrelated: "skip" });
@@ -357,6 +386,7 @@ describe("TenkiSandbox template build context upload", () => {
     const spec = new TemplateSpec().fromContainerImage("node:22").copy("./app", "/app").withLocalContext({ dir });
 
     await sdk.createTemplate({ name: "app", spec, workspaceId: " ws-1 " });
+    expect(rpcClient.beginTemplateContextUpload.mock.calls[0][0].dockerfile).toBeUndefined();
     const parts = rpcClient.uploadTemplateContextPart.mock.calls.length;
     expect(parts).toBeGreaterThanOrEqual(2);
     expect(rpcClient.uploadTemplateContextPart.mock.calls.map(([req]) => req.partNumber)).toEqual(
@@ -397,6 +427,24 @@ describe("TenkiSandbox template build context upload", () => {
     const deduped = await sdk.uploadTemplateContext({ dir }, { workspaceId: "ws-1" });
     expect(deduped).toMatchObject({ sha256: first.sha256, workspaceId: "ws-1", sizeBytes: 9, uploaded: false });
     expect(rpcClient.uploadTemplateContextPart).toHaveBeenCalledTimes(parts);
+  });
+
+  it("sends the Dockerfile with the upload begin, so a rejected one uploads nothing", async () => {
+    const { sdk, rpcClient, created } = contextUploadServer();
+    const content = "FROM alpine\nONBUILD RUN true\nCOPY . /app\n";
+    const dir = writeContextFiles({ Dockerfile: content, "app.js": "1" });
+    rpcClient.beginTemplateContextUpload.mockRejectedValueOnce(
+      new ConnectError("DOCKERFILE_INSTRUCTION_UNSUPPORTED: line 2: ONBUILD is not supported", Code.InvalidArgument),
+    );
+
+    const spec = new TemplateSpec().fromDockerfile(path.join(dir, "Dockerfile"), { buildArgs: { A: "1" } });
+    await expect(sdk.createTemplate({ name: "app", spec })).rejects.toThrow(/line 2/);
+
+    const [[begin]] = rpcClient.beginTemplateContextUpload.mock.calls;
+    expect(begin.dockerfile?.content).toBe(content);
+    expect(begin.dockerfile?.buildArgs).toEqual({ A: "1" });
+    expect(rpcClient.uploadTemplateContextPart).not.toHaveBeenCalled();
+    expect(created).toEqual([]);
   });
 
   it("surfaces lookup failures other than NotFound", async () => {

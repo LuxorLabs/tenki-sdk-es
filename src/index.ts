@@ -135,6 +135,7 @@ export { TemplateSpec, TEMPLATE_SPEC_VERSION, TEMPLATE_SPEC_VERSION_LUXOR } from
 export type { LocalContext, TemplateContextArchive } from "./template-context.js";
 export type {
   ContainerImageOptions,
+  DockerfileOptions,
   GitContextOptions,
   TemplateMkdirOptions,
   TemplateProcessComposeOptions,
