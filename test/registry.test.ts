@@ -124,7 +124,7 @@ describe("TenkiSandbox registry APIs", () => {
         image: "acme/app:latest",
         fromTemplateSpec: "8d995c1c-8e24-4b3a-a8ab-a00316357385",
       }),
-    ).rejects.toThrow("Only one of image, snapshotId, or fromTemplateSpec may be set");
+    ).rejects.toThrow("Only one of image, containerImage, snapshotId, or fromTemplateSpec may be set");
     expect(rpcClient.createSession).not.toHaveBeenCalled();
   });
 

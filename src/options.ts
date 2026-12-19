@@ -6,7 +6,7 @@ import type { RuntimeSecretFile } from "./secret-files.js";
 import type { StorageMountConfig } from "./storage.js";
 import type { TailnetAttachmentOptions } from "./tailnet.js";
 import type { TemplateSpec } from "./template-spec.js";
-import type { Template, TemplateImageRef } from "./template.js";
+import type { Template, TemplateBuildEvent, TemplateImageRef } from "./template.js";
 import type { WarningHandler } from "./warning.js";
 
 export type RootCertificates = string | Buffer | Array<string | Buffer>;
@@ -100,6 +100,11 @@ export interface CreateOptions {
   sshAuthorizedKeys?: string[];
   /** Registry ref string, or an image object (e.g. build.image); digestRef wins over ref. */
   image?: string | TemplateImageRef;
+  /**
+   * A container image such as "python:3.12-slim" or "ghcr.io/acme/env:v3". The first create for an image and size
+   * waits while Luxor prepares it, even with waitReady false; later creates restore it in seconds.
+   */
+  containerImage?: string | CreateContainerImageOptions;
   snapshotId?: string;
   /** Execute the current typed template spec directly without publishing an image. */
   fromTemplateSpec?: string | Template;
@@ -130,7 +135,7 @@ export interface CreateOptions {
   sticky?: boolean;
   /** Wait until RUNNING with data-plane fields primed before returning. Defaults to true. */
   waitReady?: boolean;
-  /** Overrides readiness wait. Defaults to 2 hours for direct template specs, otherwise 3 minutes. */
+  /** Overrides readiness (default 2 hours for direct template specs, otherwise 3 minutes). A positive value also bounds image preparation. */
   waitTimeoutMs?: number;
   /** Wait until an image boot runtime is READY or FAILED. */
   waitForRuntime?: boolean;
@@ -138,6 +143,16 @@ export interface CreateOptions {
   tailnet?: TailnetAttachmentOptions;
   /** Skip the workspace default for this sandbox. */
   disableTailnet?: boolean;
+}
+
+export interface CreateContainerImageOptions {
+  ref: string;
+  /** Registry credential (or its ID) to pull a private image with; omitted uses the workspace's credential for the image's registry, if any. */
+  credential?: string | { id: string };
+  /** Throw ContainerImageNotReadyError instead of waiting while the image is prepared; the create still starts preparing it. */
+  failIfNotReady?: boolean;
+  /** Receives the preparation build's events while the create waits for the image. */
+  onBuildEvent?: (event: TemplateBuildEvent) => void | Promise<void>;
 }
 
 export interface OpenCodeProviderConfig {

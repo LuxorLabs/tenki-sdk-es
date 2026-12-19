@@ -269,6 +269,28 @@ function containerImageRpcError(err: ConnectError): ContainerImageError | undefi
   return kind ? new kind(err.rawMessage, code!, undefined, { cause: err }) : undefined;
 }
 
+/** The container image is still being prepared; `buildId` is the template build to follow before retrying the create. */
+export class ContainerImageNotReadyError extends SandboxError {
+  name = "ContainerImageNotReadyError";
+  readonly retryable = true;
+
+  constructor(
+    message: string,
+    public readonly buildId: string,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
+// Same pattern as imageNotReadyRe in errors.go and _IMAGE_NOT_READY in errors.py.
+const IMAGE_NOT_READY = /^IMAGE_NOT_READY: .*template build ([0-9a-f-]{36})/;
+
+/** The build a create that returned IMAGE_NOT_READY is waiting on, or "". */
+export function imageNotReadyBuildId(err: unknown): string {
+  return IMAGE_NOT_READY.exec(ConnectError.from(err).rawMessage)?.[1] ?? "";
+}
+
 export class TemplateBuildInProgressError extends SandboxError {
   name = "TemplateBuildInProgressError";
 }
@@ -533,6 +555,9 @@ export function mapError(err: unknown): SandboxError {
   }
 
   if (connectErr.code === Code.FailedPrecondition) {
+    const notReadyBuildId = imageNotReadyBuildId(connectErr);
+    if (notReadyBuildId)
+      return new ContainerImageNotReadyError(connectErr.rawMessage, notReadyBuildId, { cause: connectErr });
     const imageErr = containerImageRpcError(connectErr);
     if (imageErr) return imageErr;
   }

@@ -3,6 +3,8 @@ import { ConnectError } from "@connectrpc/connect";
 
 import {
   CapabilityUnavailableError,
+  ContainerImageError,
+  ContainerImageNotReadyError,
   FileTooLargeError,
   GitOperationFailedError,
   mapError,
@@ -108,6 +110,12 @@ export function safeInjectionError(error: unknown): Error {
   const message = "session injection credential operation failed";
   const cause = new ConnectError(message, original.code, undefined, details);
   const mapped = mapError(error);
+  if (mapped instanceof ContainerImageNotReadyError)
+    return new ContainerImageNotReadyError(message, mapped.buildId, { cause });
+  if (mapped instanceof ContainerImageError) {
+    const ImageError = mapped.constructor as typeof ContainerImageError;
+    return new ImageError(message, mapped.code, undefined, { cause });
+  }
   if (mapped instanceof GitOperationFailedError)
     return new GitOperationFailedError(message, "", mapped.exitCode, mapped.retryable, { cause });
   if (mapped instanceof CapabilityUnavailableError)

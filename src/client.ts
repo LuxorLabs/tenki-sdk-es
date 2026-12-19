@@ -34,6 +34,7 @@ import {
 } from "./egress-policies.js";
 import { readEnv } from "./env.js";
 import {
+  imageNotReadyBuildId,
   InvalidTemplateSpecError,
   mapError,
   mapTemplateSpecError,
@@ -72,6 +73,7 @@ import {
   BatchGetSessionCostsRequestSchema,
   CreateEgressPolicyRequestSchema,
   CreateEgressPolicyWithPublicEgressRequestSchema,
+  CreateSessionContainerImageSchema,
   CreateSessionRequestSchema,
   CreateSessionWithInjectionCredentialsRequestSchema,
   CreateSessionWithPublicEgressRequestSchema,
@@ -136,6 +138,7 @@ import type { SessionMetrics } from "./metrics.js";
 import { sessionMetricsFromProto } from "./metrics.js";
 import type {
   ClientOptions,
+  CreateContainerImageOptions,
   CreateOptions,
   CreateSnapshotOptions,
   CreateTemplateOptions,
@@ -424,10 +427,11 @@ export class TenkiSandbox implements AsyncDisposable {
     const image = registryRefOf(options?.image);
     const templateSpecId = options?.fromTemplateSpec ? resourceIdOf(options.fromTemplateSpec) : "";
     const snapshotId = options?.snapshotId?.trim() ?? "";
-    if ([image, snapshotId, templateSpecId].filter(Boolean).length > 1) {
-      throw new Error("Only one of image, snapshotId, or fromTemplateSpec may be set");
+    const containerImage = containerImageOf(options?.containerImage);
+    if ([image, snapshotId, templateSpecId, containerImage?.ref].filter(Boolean).length > 1) {
+      throw new Error("Only one of image, containerImage, snapshotId, or fromTemplateSpec may be set");
     }
-    const hasSource = Boolean(image || snapshotId || templateSpecId);
+    const hasSource = Boolean(image || snapshotId || templateSpecId || containerImage);
     const cpuCores = options?.cpuCores ?? (hasSource ? undefined : DEFAULT_CPU_CORES);
     const memoryMb = options?.memoryMb ?? (hasSource ? undefined : DEFAULT_MEMORY_MB);
     const diskSizeGb = options?.diskSizeGb ?? (hasSource ? undefined : DEFAULT_DISK_SIZE_GB);
@@ -462,6 +466,13 @@ export class TenkiSandbox implements AsyncDisposable {
       req.snapshotId = snapshotId;
     } else if (templateSpecId) {
       req.templateSpecId = templateSpecId;
+    } else if (containerImage) {
+      // The SDK waits on the build itself, so the create RPC never stays open for the whole build.
+      req.containerImage = create(CreateSessionContainerImageSchema, {
+        ref: containerImage.ref,
+        credentialId: containerImage.credentialId,
+        failIfNotReady: true,
+      });
     }
 
     const workspaceId = options?.workspaceId?.trim();
@@ -525,54 +536,73 @@ export class TenkiSandbox implements AsyncDisposable {
           });
     let resp;
     let metadata: InjectionCredentialMetadata[] = [];
-    try {
-      if (credentials === undefined) {
-        resp =
-          options?.publicEgress !== undefined
-            ? (
-                await this.rpcClient.createSessionWithPublicEgress(
-                  create(CreateSessionWithPublicEgressRequestSchema, { request: req }),
-                )
-              ).response!
-            : await this.rpcClient.createSession(req);
-      } else {
-        const result = await this.rpcClient.createSessionWithInjectionCredentials(credentialRequest!);
-        resp = result.created!;
-        metadata = result.credentials.map(injectionMetadata);
+    const budget = options?.waitTimeoutMs;
+    const imageDeadline = containerImage && budget !== undefined && budget > 0 ? Date.now() + budget : undefined;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (credentials === undefined) {
+          resp =
+            options?.publicEgress !== undefined
+              ? (
+                  await this.rpcClient.createSessionWithPublicEgress(
+                    create(CreateSessionWithPublicEgressRequestSchema, { request: req }),
+                  )
+                ).response!
+              : await this.rpcClient.createSession(req);
+        } else {
+          const result = await this.rpcClient.createSessionWithInjectionCredentials(credentialRequest!);
+          resp = result.created!;
+          metadata = result.credentials.map(injectionMetadata);
+        }
+        break;
+      } catch (caught) {
+        const pendingBuildId =
+          containerImage && !containerImage.failIfNotReady && attempt < CONTAINER_IMAGE_CREATE_ATTEMPTS
+            ? imageNotReadyBuildId(caught)
+            : "";
+        if (pendingBuildId) {
+          const remaining =
+            imageDeadline === undefined ? CONTAINER_IMAGE_BUILD_WAIT_TIMEOUT_MS : imageDeadline - Date.now();
+          if (remaining <= 0) throw new DOMException("Image preparation timed out", "TimeoutError");
+          await this.waitForTemplateBuild(pendingBuildId, {
+            onEvent: containerImage?.onBuildEvent,
+            signal: AbortSignal.timeout(Math.min(CONTAINER_IMAGE_BUILD_WAIT_TIMEOUT_MS, Math.ceil(remaining))),
+          });
+          continue;
+        }
+        const err = credentials === undefined ? caught : safeInjectionError(caught);
+        const runtimeFailure = ConnectError.from(credentials === undefined ? err : (err as Error).cause).findDetails(
+          TemplateRuntimeFailureSchema,
+        )[0];
+        if (runtimeFailure?.session) {
+          const session = new Session(
+            this.rpcClient,
+            runtimeFailure.session,
+            this.#authToken,
+            this.gatewayAddress,
+            this.sshOptions,
+            this.dataPlaneReadyTimeoutMs,
+            undefined,
+            [],
+            this.warningHandler,
+          );
+          const failure = Object.assign(
+            new TemplateRuntimeFailedError(runtimeFailure.reason || "template runtime failed", session, {
+              cause: err instanceof Error ? err : undefined,
+            }),
+            credentials === undefined ? {} : { credentials: metadata },
+          );
+          await this.verifyPublicEgress(
+            session,
+            options?.publicEgress,
+            credentials === undefined ? undefined : metadata,
+            failure,
+          );
+          throw failure;
+        }
+        if (credentials !== undefined) throw err;
+        throw mapError(err);
       }
-    } catch (caught) {
-      const err = credentials === undefined ? caught : safeInjectionError(caught);
-      const runtimeFailure = ConnectError.from(credentials === undefined ? err : (err as Error).cause).findDetails(
-        TemplateRuntimeFailureSchema,
-      )[0];
-      if (runtimeFailure?.session) {
-        const session = new Session(
-          this.rpcClient,
-          runtimeFailure.session,
-          this.#authToken,
-          this.gatewayAddress,
-          this.sshOptions,
-          this.dataPlaneReadyTimeoutMs,
-          undefined,
-          [],
-          this.warningHandler,
-        );
-        const failure = Object.assign(
-          new TemplateRuntimeFailedError(runtimeFailure.reason || "template runtime failed", session, {
-            cause: err instanceof Error ? err : undefined,
-          }),
-          credentials === undefined ? {} : { credentials: metadata },
-        );
-        await this.verifyPublicEgress(
-          session,
-          options?.publicEgress,
-          credentials === undefined ? undefined : metadata,
-          failure,
-        );
-        throw failure;
-      }
-      if (credentials !== undefined) throw err;
-      throw mapError(err);
     }
 
     await this.verifyTailnetExposure(req, resp);
@@ -1866,6 +1896,22 @@ function cleanStrings(values: string[]): string[] {
 
 function resourceIdOf(value: string | { id: string }): string {
   return (typeof value === "string" ? value : value.id).trim();
+}
+
+// A prepared image can expire between the build finishing and the retried create.
+const CONTAINER_IMAGE_CREATE_ATTEMPTS = 3;
+const CONTAINER_IMAGE_BUILD_WAIT_TIMEOUT_MS = 60 * 60_000;
+
+function containerImageOf(
+  image: string | CreateContainerImageOptions | undefined,
+): (Omit<CreateContainerImageOptions, "credential"> & { credentialId: string }) | undefined {
+  if (image === undefined) return undefined;
+  const options = typeof image === "string" ? { ref: image } : image;
+  const ref = options.ref?.trim() ?? "";
+  if (!ref) throw new TypeError("containerImage.ref is required");
+  const credentialId =
+    (typeof options.credential === "string" ? options.credential : options.credential?.id)?.trim() ?? "";
+  return { ...options, ref, credentialId };
 }
 
 function registryRefOf(image: string | TemplateImageRef | undefined): string {
