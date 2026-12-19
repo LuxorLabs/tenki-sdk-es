@@ -210,6 +210,8 @@ import {
   storageTestReasonFromProto,
 } from "./storage.js";
 import { tailnetAttachmentToProto } from "./tailnet.js";
+import type { LocalContext, TemplateContextArchive } from "./template-context.js";
+import { uploadTemplateContext } from "./template-context.js";
 import type { TemplateSpec } from "./template-spec.js";
 import type {
   Template,
@@ -1553,7 +1555,9 @@ export class TenkiSandbox implements AsyncDisposable {
       tags: normalizeTags(options.tags ?? []),
     });
     if (options.workspaceId?.trim()) req.workspaceId = options.workspaceId.trim();
-    if (options.spec) req.builderSpec = options.spec.toProto();
+    if (options.spec) {
+      req.builderSpec = (await this.withUploadedLocalContext(options.spec, req.workspaceId)).toProto();
+    }
     if (options.parentTemplateId?.trim()) {
       req.parentTemplateId = options.parentTemplateId.trim();
     }
@@ -1577,6 +1581,26 @@ export class TenkiSandbox implements AsyncDisposable {
     } catch (err) {
       throw mapTemplateSpecError(err);
     }
+  }
+
+  /**
+   * Archives a local directory and uploads it as a build context, skipping the upload when the workspace already has
+   * an identical archive. Omitted paths archive the whole directory.
+   */
+  async uploadTemplateContext(local: LocalContext, options?: WorkspaceScopeOptions): Promise<TemplateContextArchive> {
+    return uploadTemplateContext(
+      this.rpcClient,
+      { ...local, paths: local.paths?.length ? [...local.paths] : ["."] },
+      options?.workspaceId?.trim() ?? "",
+    );
+  }
+
+  /** Uploads the spec's local context, if any, and points the spec at the uploaded archive. */
+  private async withUploadedLocalContext(spec: TemplateSpec, workspaceId: string): Promise<TemplateSpec> {
+    const local = spec.localContextToUpload();
+    if (!local) return spec;
+    const archive = await uploadTemplateContext(this.rpcClient, local, workspaceId);
+    return spec.withUploadedContext(archive.sha256);
   }
 
   async getTemplate(template: Template | string): Promise<Template> {
@@ -1620,7 +1644,14 @@ export class TenkiSandbox implements AsyncDisposable {
     const req = create(UpdateTemplateRequestSchema, {
       templateId: resourceIdOf(template),
     });
-    if (options.spec) req.builderSpec = options.spec.toProto();
+    if (options.spec) {
+      let spec = options.spec;
+      if (spec.localContextToUpload()) {
+        const workspaceId = (await this.getTemplate(req.templateId)).workspaceId;
+        spec = await this.withUploadedLocalContext(spec, workspaceId);
+      }
+      req.builderSpec = spec.toProto();
+    }
     if (options.name != null) req.name = options.name;
     if (options.baseImageId != null) req.baseImageId = options.baseImageId;
     if (options.setupScript != null) req.setupScript = options.setupScript;

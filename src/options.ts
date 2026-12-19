@@ -291,6 +291,8 @@ export interface CreateTemplateOptions {
 }
 
 export interface UpdateTemplateOptions {
+  /** @deprecated Ignored on update. Local contexts always upload to the template's workspace. */
+  workspaceId?: string;
   name?: string;
   /** Atomic full replacement of the typed recipe; cannot be combined with legacy fields. */
   spec?: TemplateSpec;

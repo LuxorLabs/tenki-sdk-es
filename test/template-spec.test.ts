@@ -364,10 +364,15 @@ describe("TemplateSpec", () => {
       });
     });
 
-    it("requires a Git context for copy steps", () => {
-      expect(new TemplateSpec().copy("ops/a.conf", "/etc/a.conf").validate()).toContainEqual({
-        field: "steps[0].copy",
-        message: "copy steps require a Git context",
+    it("accepts copy steps without a Git context", () => {
+      expect(new TemplateSpec().copy("ops/a.conf", "/etc/a.conf").validate()).toEqual([]);
+    });
+
+    it("requires a Git or uploaded context source", () => {
+      const spec = TemplateSpec.fromJSON({ specVersion: "tenki.template.v1", base: { image: "sandbox" }, context: {} });
+      expect(spec.validate()).toContainEqual({
+        field: "context.source",
+        message: "a Git or uploaded context source is required",
       });
     });
 

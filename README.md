@@ -675,7 +675,7 @@ await sandbox.deleteRegistryImageVersion(
 
 ## Templates
 
-Templates are typed, immutable recipes built from a Git context into private digest-addressed images. `TemplateSpec` is a fluent immutable builder: every method returns a new spec, the default base is the Luxor image `sandbox`, and `copy` sources are always relative to the checked-out Git context - nothing is uploaded from your local filesystem.
+Templates are typed, immutable recipes built into private digest-addressed images. `TemplateSpec` is a fluent immutable builder: every method returns a new spec, the default base is the Luxor image `sandbox`, and `copy` sources are relative to the build context: a Git checkout (`withGitContext`) or a local directory uploaded when the template is created or updated.
 
 ```typescript
 import { TemplateSpec } from "@luxorai/sandbox";
@@ -697,6 +697,19 @@ const template = await sandbox.createTemplate({
   name: "node-api",
   spec,
 });
+```
+
+Without `withGitContext`, `copy` sources are read from the current directory. `withLocalContext({ dir, paths, ignore })` picks another directory, and only the copied paths are uploaded, minus anything matched by the directory's `.dockerignore`, `.luxorignore` or `ignore` rules. A workspace reuses an uploaded archive by its SHA-256 digest. Different SDKs can produce different archives for the same files and upload them separately. `uploadTemplateContext` uploads ahead of time and `withUploadedContext(sha256)` reuses the result.
+
+```typescript
+const appSpec = new TemplateSpec()
+  .fromContainerImage("node:22")
+  .withLocalContext({ dir: "./services/api", ignore: ["**/*.test.ts"] })
+  .copy("dist", "/app/dist")
+  .copy("package.json", "/app/package.json");
+
+const context = await sandbox.uploadTemplateContext({ dir: "./services/api" });
+const reused = appSpec.withUploadedContext(context.sha256);
 ```
 
 Build it, observing ordered log/progress events. Build secrets are explicit request-time values: they never land in the template, spec hash, provenance, or logs. Interrupting the observer (handler error, AbortSignal, Ctrl-C) stops watching only; cancelling the remote build is always explicit via `cancelTemplateBuild`.

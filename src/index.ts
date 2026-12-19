@@ -132,6 +132,7 @@ export type {
   TemplateVisibility,
 } from "./template.js";
 export { TemplateSpec, TEMPLATE_SPEC_VERSION, TEMPLATE_SPEC_VERSION_LUXOR } from "./template-spec.js";
+export type { LocalContext, TemplateContextArchive } from "./template-context.js";
 export type {
   ContainerImageOptions,
   GitContextOptions,

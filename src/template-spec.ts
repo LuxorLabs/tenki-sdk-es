@@ -39,6 +39,7 @@ import {
   TemplateWriteFileStepSchema,
 } from "./internal/proto/tenki/sandbox/v1/template_pb.js";
 import { secretFileToProto, validSecretFiles, type RuntimeSecretFile } from "./secret-files.js";
+import type { LocalContext } from "./template-context.js";
 
 export const TEMPLATE_SPEC_VERSION = "tenki.template.v1";
 
@@ -158,6 +159,7 @@ export interface TemplateSpecViolation {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CONTEXT_SHA256_RE = /^[0-9a-f]{64}$/;
 const LOCALHOST_HTTP_RE = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:[0-9]+)?(\/.*)?$/;
 const PACKAGE_RE = /^[^-\x00][^\x00]*$/;
 const MAX_PATH_LENGTH = 4096;
@@ -215,6 +217,7 @@ function normalizeAuthoredEnums(value: JsonValue, toAuthored: boolean, path: str
 /** Immutable fluent builder for the typed v1 template build spec; defaults to base image "sandbox". */
 export class TemplateSpec {
   private proto: ProtoTemplateBuildSpec;
+  private local?: LocalContext;
 
   constructor() {
     this.proto = create(TemplateBuildSpecSchema, {
@@ -339,7 +342,7 @@ export class TemplateSpec {
 
   /** Backend-fetched Git build context; the .git directory is retained unless ignored. */
   withGitContext(context: GitContextOptions): TemplateSpec {
-    return this.update((p) => {
+    const next = this.update((p) => {
       p.context = create(TemplateContextSchema, {
         source: { source: { case: "git", value: { repo: context.repo, ref: context.ref } } },
         ignore: [...(context.ignore ?? [])],
@@ -357,6 +360,51 @@ export class TemplateSpec {
         if (context.checkout.name !== undefined) p.context.checkout.name = context.checkout.name;
       }
     });
+    next.local = undefined;
+    return next;
+  }
+
+  /**
+   * Sets the directory for copy steps. Create and update skip the upload when there are no explicit paths
+   * or copy sources.
+   */
+  withLocalContext(local: LocalContext = {}): TemplateSpec {
+    const next = this.update((p) => {
+      if (p.context?.source?.source.case !== "upload") p.context = undefined;
+    });
+    next.local = { dir: local.dir, paths: [...(local.paths ?? [])], ignore: [...(local.ignore ?? [])] };
+    return next;
+  }
+
+  /** Uses an archive already uploaded with uploadTemplateContext as the build context. */
+  withUploadedContext(sha256: string): TemplateSpec {
+    const next = this.update((p) => {
+      p.context = create(TemplateContextSchema, {
+        ...(p.context?.source?.source.case === "upload"
+          ? { checkout: p.context.checkout, ignore: p.context.ignore }
+          : {}),
+        source: { source: { case: "upload", value: { sha256: sha256.trim() } } },
+      });
+    });
+    next.local = undefined;
+    return next;
+  }
+
+  /**
+   * The paths createTemplate and updateTemplate upload, if any. Copy steps use the current directory
+   * when no context is set.
+   */
+  localContextToUpload(): LocalContext | undefined {
+    const sources = this.proto.steps.flatMap((step) =>
+      step.operation.case === "copy" ? [step.operation.value.src] : [],
+    );
+    if (this.local) {
+      const paths = this.local.paths?.length ? [...this.local.paths] : sources;
+      if (!paths.length) return undefined;
+      return { dir: this.local.dir, paths, ignore: [...(this.local.ignore ?? [])] };
+    }
+    if (this.proto.context === undefined && sources.length > 0) return { paths: sources };
+    return undefined;
   }
 
   /** Default directory for Git checkout, build commands, and runtime processes. */
@@ -395,7 +443,11 @@ export class TemplateSpec {
     return this.addStep(options?.name, { case: "run", value: runStep({ argv: [...argv] }, options) });
   }
 
-  /** Copy from the materialized Git context (src is context-relative) to an absolute guest path. */
+  /**
+   * Copy from the build context (src is context-relative) to an absolute guest path. Without withGitContext or
+   * withUploadedContext, src is read from the local directory (see withLocalContext), which is uploaded when the
+   * template is created or updated.
+   */
   copy(src: string, dest: string, options?: TemplateStepOptions): TemplateSpec {
     return this.addStep(options?.name, { case: "copy", value: create(TemplateCopyStepSchema, { src, dest }) });
   }
@@ -542,12 +594,19 @@ export class TemplateSpec {
     }
 
     if (p.context) {
-      const git = p.context.source?.source.case === "git" ? p.context.source.source.value : undefined;
-      if (!git) {
-        v.push({ field: "context.source", message: "a Git context source is required" });
+      const source = p.context.source?.source;
+      if (source?.case === "git") {
+        validateLength(source.value.repo, "context.source.git.repo", 1, 4096, v);
+        validateLength(source.value.ref, "context.source.git.ref", 1, 1024, v);
+      } else if (source?.case === "upload") {
+        if (!CONTEXT_SHA256_RE.test(source.value.sha256)) {
+          v.push({
+            field: "context.source.upload.sha256",
+            message: "uploaded context SHA-256 must be 64 lowercase hex characters",
+          });
+        }
       } else {
-        validateLength(git.repo, "context.source.git.repo", 1, 4096, v);
-        validateLength(git.ref, "context.source.git.ref", 1, 1024, v);
+        v.push({ field: "context.source", message: "a Git or uploaded context source is required" });
       }
       const checkout = p.context.checkout;
       if (checkout) {
@@ -579,7 +638,7 @@ export class TemplateSpec {
     if (p.steps.length > 256) {
       v.push({ field: "steps", message: "at most 256 steps are supported" });
     }
-    p.steps.forEach((step, i) => validateStep(step, i, p.context !== undefined, v));
+    p.steps.forEach((step, i) => validateStep(step, i, v));
 
     if (p.runtime) validateRuntime(p.runtime, p.base, v);
 
@@ -602,7 +661,9 @@ export class TemplateSpec {
   private update(mutate: (proto: ProtoTemplateBuildSpec) => void): TemplateSpec {
     const next = clone(TemplateBuildSpecSchema, this.proto);
     mutate(next);
-    return TemplateSpec.fromProto(next);
+    const spec = TemplateSpec.fromProto(next);
+    spec.local = this.local;
+    return spec;
   }
 
   private addStep(name: string | undefined, operation: TemplateStep["operation"]): TemplateSpec {
@@ -803,7 +864,7 @@ function validateContainerImageEnv(env: Record<string, string>, v: TemplateSpecV
   }
 }
 
-function validateStep(step: TemplateStep, index: number, hasContext: boolean, v: TemplateSpecViolation[]): void {
+function validateStep(step: TemplateStep, index: number, v: TemplateSpecViolation[]): void {
   const op = step.operation;
   const field = `steps[${index}].${op.case ?? ""}`;
   if (step.name !== undefined && (step.name.length < 1 || exceedsCharacterLimit(step.name, 128))) {
@@ -824,9 +885,6 @@ function validateStep(step: TemplateStep, index: number, hasContext: boolean, v:
       }
       return;
     case "copy":
-      if (!hasContext) {
-        v.push({ field, message: "copy steps require a Git context" });
-      }
       if (!contextRelative(op.value.src)) {
         v.push({ field: `${field}.src`, message: "src must be context-relative and cannot traverse above context" });
       }
