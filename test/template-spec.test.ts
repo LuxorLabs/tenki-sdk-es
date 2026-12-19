@@ -119,6 +119,32 @@ describe("TemplateSpec", () => {
     expect(spec.validate()).toEqual([]);
   });
 
+  it("starts the container image's ENTRYPOINT and CMD", () => {
+    const base = TemplateSpec.fromJSON({
+      specVersion: "tenki.template.v1",
+      base: { containerImage: { ref: "nginx:1.27" } },
+    });
+    const spec = base.startFromImage({ runAt: "build", snapshotMode: "memory", readyWhen: [{ port: 80 }] });
+
+    const runtime = (spec.toJSON() as { runtime: Record<string, unknown> }).runtime;
+    expect(runtime.start).toEqual({ fromImage: true });
+    expect(spec.validate()).toEqual([]);
+
+    expect(new TemplateSpec().startFromImage().validate()).toContainEqual({
+      field: "runtime.start.fromImage",
+      message: "from_image requires a container image base",
+    });
+    const mixed = TemplateSpec.fromJSON({
+      specVersion: "tenki.template.v1",
+      base: { containerImage: { ref: "nginx:1.27" } },
+      runtime: { start: { fromImage: true, command: "nginx" } },
+    });
+    expect(mixed.validate()).toContainEqual({
+      field: "runtime.start",
+      message: "from_image cannot be combined with command or argv",
+    });
+  });
+
   it("builds a process-compose runtime", () => {
     const spec = new TemplateSpec().runtimeEnv({ APP_ENV: "development" }).processCompose("process-compose.yaml", {
       workdir: "/home/tenki/app",

@@ -433,6 +433,11 @@ export class TemplateSpec {
     return this.setStart({ argv: [...argv] }, options);
   }
 
+  /** Runs the container image's ENTRYPOINT and CMD as the start command; the base must be a container image. */
+  startFromImage(options?: TemplateStartOptions): TemplateSpec {
+    return this.setStart({ fromImage: true }, options);
+  }
+
   /** Process-compose supervised runtime; configPath and envFiles are workdir-relative. */
   processCompose(configPath: string, options?: TemplateProcessComposeOptions): TemplateSpec {
     return this.update((p) => {
@@ -538,7 +543,7 @@ export class TemplateSpec {
     }
     p.steps.forEach((step, i) => validateStep(step, i, p.context !== undefined, v));
 
-    if (p.runtime) validateRuntime(p.runtime, v);
+    if (p.runtime) validateRuntime(p.runtime, p.base, v);
 
     if (p.resources) {
       const r = p.resources;
@@ -581,7 +586,10 @@ export class TemplateSpec {
     });
   }
 
-  private setStart(init: { command?: string; argv?: string[] }, options?: TemplateStartOptions): TemplateSpec {
+  private setStart(
+    init: { command?: string; argv?: string[]; fromImage?: boolean },
+    options?: TemplateStartOptions,
+  ): TemplateSpec {
     return this.update((p) => {
       const runtime = ensureRuntime(p);
       runtime.entrypoint = {
@@ -590,6 +598,7 @@ export class TemplateSpec {
           command: init.command ?? "",
           argv: init.argv ?? [],
           workdir: options?.workdir ?? "",
+          fromImage: init.fromImage ?? false,
         }),
       };
       applyRuntimeOptions(runtime, options);
@@ -814,7 +823,11 @@ function validateStep(step: TemplateStep, index: number, hasContext: boolean, v:
   }
 }
 
-function validateRuntime(runtime: ProtoTemplateRuntime, v: TemplateSpecViolation[]): void {
+function validateRuntime(
+  runtime: ProtoTemplateRuntime,
+  base: ProtoTemplateBuildSpec["base"],
+  v: TemplateSpecViolation[],
+): void {
   const secretCount = Object.keys(runtime.secretEnv).length;
   const variableCount = Object.keys(runtime.variableEnv).length;
   if (!validSecretFiles(runtime.secretFiles, secretCount + variableCount))
@@ -847,7 +860,17 @@ function validateRuntime(runtime: ProtoTemplateRuntime, v: TemplateSpecViolation
     v.push({ field: "runtime", message: "exactly one runtime entrypoint is required" });
   }
   if (runtime.entrypoint.case === "start") {
-    validateCommandOrArgv(runtime.entrypoint.value, "runtime.start", v);
+    const start = runtime.entrypoint.value;
+    if (start.fromImage) {
+      if (start.command !== "" || start.argv.length > 0) {
+        v.push({ field: "runtime.start", message: "from_image cannot be combined with command or argv" });
+      }
+      if (base?.source.case !== "containerImage") {
+        v.push({ field: "runtime.start.fromImage", message: "from_image requires a container image base" });
+      }
+    } else {
+      validateCommandOrArgv(start, "runtime.start", v);
+    }
     validatePath(runtime.entrypoint.value.workdir, "runtime.start.workdir", v, false, "workdir");
   }
   if (runtime.entrypoint.case === "processCompose") {
