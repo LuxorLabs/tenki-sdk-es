@@ -136,7 +136,7 @@ describe("TemplateSpec", () => {
     });
     expect(new TemplateSpec().fromContainerImage(" ").validate()).toContainEqual({
       field: "base.containerImage.ref",
-      message: "container image reference must not be empty",
+      message: "container image reference cannot be empty",
     });
     for (const env of [{ "1BAD": "v" }, { A: "v".repeat(8193) }, { A: "a\0b" }]) {
       expect(

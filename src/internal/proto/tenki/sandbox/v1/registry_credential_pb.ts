@@ -13,7 +13,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file tenki/sandbox/v1/registry_credential.proto.
  */
 export const file_tenki_sandbox_v1_registry_credential: GenFile = /*@__PURE__*/
-  fileDesc("Cip0ZW5raS9zYW5kYm94L3YxL3JlZ2lzdHJ5X2NyZWRlbnRpYWwucHJvdG8SEHRlbmtpLnNhbmRib3gudjEiUAoRUmVnaXN0cnlCYXNpY0F1dGgSHAoIdXNlcm5hbWUYASABKAlCCrpIB3IFEAEYgAISHQoIcGFzc3dvcmQYAiABKAlCC7pICHIGEAEYgIABIjoKGVJlZ2lzdHJ5R0NQU2VydmljZUFjY291bnQSHQoIanNvbl9rZXkYASABKAlCC7pICHIGEAEYgIABImAKFFJlZ2lzdHJ5QVdTQWNjZXNzS2V5EiEKDWFjY2Vzc19rZXlfaWQYASABKAlCCrpIB3IFEBAYgAESJQoRc2VjcmV0X2FjY2Vzc19rZXkYAiABKAlCCrpIB3IFEAEYgAgiWAoPUmVnaXN0cnlBV1NSb2xlEkUKCHJvbGVfYXJuGAEgASgJQjO6SDByLhAUGIAQMideYXJuOmF3c1thLXotXSo6aWFtOjpbMC05XXsxMn06cm9sZS8uKyQiogIKFlJlZ2lzdHJ5Q3JlZGVudGlhbEF1dGgSNAoFYmFzaWMYASABKAsyIy50ZW5raS5zYW5kYm94LnYxLlJlZ2lzdHJ5QmFzaWNBdXRoSAASSgoTZ2NwX3NlcnZpY2VfYWNjb3VudBgCIAEoCzIrLnRlbmtpLnNhbmRib3gudjEuUmVnaXN0cnlHQ1BTZXJ2aWNlQWNjb3VudEgAEkAKDmF3c19hY2Nlc3Nfa2V5GAMgASgLMiYudGVua2kuc2FuZGJveC52MS5SZWdpc3RyeUFXU0FjY2Vzc0tleUgAEjUKCGF3c19yb2xlGAQgASgLMiEudGVua2kuc2FuZGJveC52MS5SZWdpc3RyeUFXU1JvbGVIAEINCgRhdXRoEgW6SAIIASLRAgoSUmVnaXN0cnlDcmVkZW50aWFsEgoKAmlkGAEgASgJEhQKDHdvcmtzcGFjZV9pZBgCIAEoCRIVCg1yZWdpc3RyeV9ob3N0GAMgASgJEjYKBGtpbmQYBCABKA4yKC50ZW5raS5zYW5kYm94LnYxLlJlZ2lzdHJ5Q3JlZGVudGlhbEtpbmQSEAoIdXNlcm5hbWUYBSABKAkSFAoMYXdzX3JvbGVfYXJuGAYgASgJEi4KCmNyZWF0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjAKDGxhc3RfdXNlZF9hdBgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEAoIcmV2aXNpb24YCiABKAMipwEKH0NyZWF0ZVJlZ2lzdHJ5Q3JlZGVudGlhbFJlcXVlc3QSIQoMd29ya3NwYWNlX2lkGAEgASgJQgu6SAjYAQFyA7ABARIhCg1yZWdpc3RyeV9ob3N0GAIgASgJQgq6SAdyBRABGP8BEj4KBGF1dGgYAyABKAsyKC50ZW5raS5zYW5kYm94LnYxLlJlZ2lzdHJ5Q3JlZGVudGlhbEF1dGhCBrpIA8gBASJcCiBDcmVhdGVSZWdpc3RyeUNyZWRlbnRpYWxSZXNwb25zZRI4CgpjcmVkZW50aWFsGAEgASgLMiQudGVua2kuc2FuZGJveC52MS5SZWdpc3RyeUNyZWRlbnRpYWwiPwocR2V0UmVnaXN0cnlDcmVkZW50aWFsUmVxdWVzdBIfCg1jcmVkZW50aWFsX2lkGAEgASgJQgi6SAVyA7ABASJZCh1HZXRSZWdpc3RyeUNyZWRlbnRpYWxSZXNwb25zZRI4CgpjcmVkZW50aWFsGAEgASgLMiQudGVua2kuc2FuZGJveC52MS5SZWdpc3RyeUNyZWRlbnRpYWwiQwoeTGlzdFJlZ2lzdHJ5Q3JlZGVudGlhbHNSZXF1ZXN0EiEKDHdvcmtzcGFjZV9pZBgBIAEoCUILukgI2AEBcgOwAQEidwofTGlzdFJlZ2lzdHJ5Q3JlZGVudGlhbHNSZXNwb25zZRI5CgtjcmVkZW50aWFscxgBIAMoCzIkLnRlbmtpLnNhbmRib3gudjEuUmVnaXN0cnlDcmVkZW50aWFsEhkKEWF3c19wcmluY2lwYWxfYXJuGAIgASgJIqYBCh9VcGRhdGVSZWdpc3RyeUNyZWRlbnRpYWxSZXF1ZXN0Eh8KDWNyZWRlbnRpYWxfaWQYASABKAlCCLpIBXIDsAEBEj4KBGF1dGgYAiABKAsyKC50ZW5raS5zYW5kYm94LnYxLlJlZ2lzdHJ5Q3JlZGVudGlhbEF1dGhCBrpIA8gBARIiChFleHBlY3RlZF9yZXZpc2lvbhgDIAEoA0IHukgEIgIgACJcCiBVcGRhdGVSZWdpc3RyeUNyZWRlbnRpYWxSZXNwb25zZRI4CgpjcmVkZW50aWFsGAEgASgLMiQudGVua2kuc2FuZGJveC52MS5SZWdpc3RyeUNyZWRlbnRpYWwiZgofRGVsZXRlUmVnaXN0cnlDcmVkZW50aWFsUmVxdWVzdBIfCg1jcmVkZW50aWFsX2lkGAEgASgJQgi6SAVyA7ABARIiChFleHBlY3RlZF9yZXZpc2lvbhgCIAEoA0IHukgEIgIgACIiCiBEZWxldGVSZWdpc3RyeUNyZWRlbnRpYWxSZXNwb25zZSrsAQoWUmVnaXN0cnlDcmVkZW50aWFsS2luZBIoCiRSRUdJU1RSWV9DUkVERU5USUFMX0tJTkRfVU5TUEVDSUZJRUQQABIiCh5SRUdJU1RSWV9DUkVERU5USUFMX0tJTkRfQkFTSUMQARIwCixSRUdJU1RSWV9DUkVERU5USUFMX0tJTkRfR0NQX1NFUlZJQ0VfQUNDT1VOVBACEisKJ1JFR0lTVFJZX0NSRURFTlRJQUxfS0lORF9BV1NfQUNDRVNTX0tFWRADEiUKIVJFR0lTVFJZX0NSRURFTlRJQUxfS0lORF9BV1NfUk9MRRAEQtABChRjb20udGVua2kuc2FuZGJveC52MUIXUmVnaXN0cnlDcmVkZW50aWFsUHJvdG9QAVo9Z28ubHV4b3IuYWkvc2FuZGJveC9pbnRlcm5hbC9wcm90by90ZW5raS9zYW5kYm94L3YxO3NhbmRib3h2MaICA1RTWKoCEFRlbmtpLlNhbmRib3guVjHKAhBUZW5raVxTYW5kYm94XFYx4gIcVGVua2lcU2FuZGJveFxWMVxHUEJNZXRhZGF0YeoCElRlbmtpOjpTYW5kYm94OjpWMWIGcHJvdG8z", [file_buf_validate_validate, file_google_protobuf_timestamp]);
+  fileDesc("Cip0ZW5raS9zYW5kYm94L3YxL3JlZ2lzdHJ5X2NyZWRlbnRpYWwucHJvdG8SEHRlbmtpLnNhbmRib3gudjEiUAoRUmVnaXN0cnlCYXNpY0F1dGgSHAoIdXNlcm5hbWUYASABKAlCCrpIB3IFEAEYgAISHQoIcGFzc3dvcmQYAiABKAlCC7pICHIGEAEYgIABIjoKGVJlZ2lzdHJ5R0NQU2VydmljZUFjY291bnQSHQoIanNvbl9rZXkYASABKAlCC7pICHIGEAEYgIABImAKFFJlZ2lzdHJ5QVdTQWNjZXNzS2V5EiEKDWFjY2Vzc19rZXlfaWQYASABKAlCCrpIB3IFEBAYgAESJQoRc2VjcmV0X2FjY2Vzc19rZXkYAiABKAlCCrpIB3IFEAEYgAgiWAoPUmVnaXN0cnlBV1NSb2xlEkUKCHJvbGVfYXJuGAEgASgJQjO6SDByLhAUGIAQMideYXJuOmF3c1thLXotXSo6aWFtOjpbMC05XXsxMn06cm9sZS8uKyQiogIKFlJlZ2lzdHJ5Q3JlZGVudGlhbEF1dGgSNAoFYmFzaWMYASABKAsyIy50ZW5raS5zYW5kYm94LnYxLlJlZ2lzdHJ5QmFzaWNBdXRoSAASSgoTZ2NwX3NlcnZpY2VfYWNjb3VudBgCIAEoCzIrLnRlbmtpLnNhbmRib3gudjEuUmVnaXN0cnlHQ1BTZXJ2aWNlQWNjb3VudEgAEkAKDmF3c19hY2Nlc3Nfa2V5GAMgASgLMiYudGVua2kuc2FuZGJveC52MS5SZWdpc3RyeUFXU0FjY2Vzc0tleUgAEjUKCGF3c19yb2xlGAQgASgLMiEudGVua2kuc2FuZGJveC52MS5SZWdpc3RyeUFXU1JvbGVIAEINCgRhdXRoEgW6SAIIASLRAgoSUmVnaXN0cnlDcmVkZW50aWFsEgoKAmlkGAEgASgJEhQKDHdvcmtzcGFjZV9pZBgCIAEoCRIVCg1yZWdpc3RyeV9ob3N0GAMgASgJEjYKBGtpbmQYBCABKA4yKC50ZW5raS5zYW5kYm94LnYxLlJlZ2lzdHJ5Q3JlZGVudGlhbEtpbmQSEAoIdXNlcm5hbWUYBSABKAkSFAoMYXdzX3JvbGVfYXJuGAYgASgJEi4KCmNyZWF0ZWRfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEi4KCnVwZGF0ZWRfYXQYCCABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEjAKDGxhc3RfdXNlZF9hdBgJIAEoCzIaLmdvb2dsZS5wcm90b2J1Zi5UaW1lc3RhbXASEAoIcmV2aXNpb24YCiABKAMipwEKH0NyZWF0ZVJlZ2lzdHJ5Q3JlZGVudGlhbFJlcXVlc3QSIQoMd29ya3NwYWNlX2lkGAEgASgJQgu6SAjYAQFyA7ABARIhCg1yZWdpc3RyeV9ob3N0GAIgASgJQgq6SAdyBRABGP8BEj4KBGF1dGgYAyABKAsyKC50ZW5raS5zYW5kYm94LnYxLlJlZ2lzdHJ5Q3JlZGVudGlhbEF1dGhCBrpIA8gBASJcCiBDcmVhdGVSZWdpc3RyeUNyZWRlbnRpYWxSZXNwb25zZRI4CgpjcmVkZW50aWFsGAEgASgLMiQudGVua2kuc2FuZGJveC52MS5SZWdpc3RyeUNyZWRlbnRpYWwiPwocR2V0UmVnaXN0cnlDcmVkZW50aWFsUmVxdWVzdBIfCg1jcmVkZW50aWFsX2lkGAEgASgJQgi6SAVyA7ABASJZCh1HZXRSZWdpc3RyeUNyZWRlbnRpYWxSZXNwb25zZRI4CgpjcmVkZW50aWFsGAEgASgLMiQudGVua2kuc2FuZGJveC52MS5SZWdpc3RyeUNyZWRlbnRpYWwiQwoeTGlzdFJlZ2lzdHJ5Q3JlZGVudGlhbHNSZXF1ZXN0EiEKDHdvcmtzcGFjZV9pZBgBIAEoCUILukgI2AEBcgOwAQEidwofTGlzdFJlZ2lzdHJ5Q3JlZGVudGlhbHNSZXNwb25zZRI5CgtjcmVkZW50aWFscxgBIAMoCzIkLnRlbmtpLnNhbmRib3gudjEuUmVnaXN0cnlDcmVkZW50aWFsEhkKEWF3c19wcmluY2lwYWxfYXJuGAIgASgJIqYBCh9VcGRhdGVSZWdpc3RyeUNyZWRlbnRpYWxSZXF1ZXN0Eh8KDWNyZWRlbnRpYWxfaWQYASABKAlCCLpIBXIDsAEBEj4KBGF1dGgYAiABKAsyKC50ZW5raS5zYW5kYm94LnYxLlJlZ2lzdHJ5Q3JlZGVudGlhbEF1dGhCBrpIA8gBARIiChFleHBlY3RlZF9yZXZpc2lvbhgDIAEoA0IHukgEIgIgACJcCiBVcGRhdGVSZWdpc3RyeUNyZWRlbnRpYWxSZXNwb25zZRI4CgpjcmVkZW50aWFsGAEgASgLMiQudGVua2kuc2FuZGJveC52MS5SZWdpc3RyeUNyZWRlbnRpYWwiZgofRGVsZXRlUmVnaXN0cnlDcmVkZW50aWFsUmVxdWVzdBIfCg1jcmVkZW50aWFsX2lkGAEgASgJQgi6SAVyA7ABARIiChFleHBlY3RlZF9yZXZpc2lvbhgCIAEoA0IHukgEIgIgACIiCiBEZWxldGVSZWdpc3RyeUNyZWRlbnRpYWxSZXNwb25zZSJbCh1UZXN0UmVnaXN0cnlDcmVkZW50aWFsUmVxdWVzdBIfCg1jcmVkZW50aWFsX2lkGAEgASgJQgi6SAVyA7ABARIZCgVpbWFnZRgCIAEoCUIKukgHcgUQARiACCKTAQoeVGVzdFJlZ2lzdHJ5Q3JlZGVudGlhbFJlc3BvbnNlEgoKAm9rGAEgASgIEj4KBnJlYXNvbhgCIAEoDjIuLnRlbmtpLnNhbmRib3gudjEuUmVnaXN0cnlDcmVkZW50aWFsVGVzdFJlYXNvbhIPCgdtZXNzYWdlGAMgASgJEhQKDGltYWdlX2RpZ2VzdBgEIAEoCSrsAQoWUmVnaXN0cnlDcmVkZW50aWFsS2luZBIoCiRSRUdJU1RSWV9DUkVERU5USUFMX0tJTkRfVU5TUEVDSUZJRUQQABIiCh5SRUdJU1RSWV9DUkVERU5USUFMX0tJTkRfQkFTSUMQARIwCixSRUdJU1RSWV9DUkVERU5USUFMX0tJTkRfR0NQX1NFUlZJQ0VfQUNDT1VOVBACEisKJ1JFR0lTVFJZX0NSRURFTlRJQUxfS0lORF9BV1NfQUNDRVNTX0tFWRADEiUKIVJFR0lTVFJZX0NSRURFTlRJQUxfS0lORF9BV1NfUk9MRRAEKrgDChxSZWdpc3RyeUNyZWRlbnRpYWxUZXN0UmVhc29uEi8KK1JFR0lTVFJZX0NSRURFTlRJQUxfVEVTVF9SRUFTT05fVU5TUEVDSUZJRUQQABImCiJSRUdJU1RSWV9DUkVERU5USUFMX1RFU1RfUkVBU09OX09LEAESLworUkVHSVNUUllfQ1JFREVOVElBTF9URVNUX1JFQVNPTl9BVVRIX0ZBSUxFRBACEjMKL1JFR0lTVFJZX0NSRURFTlRJQUxfVEVTVF9SRUFTT05fSU1BR0VfTk9UX0ZPVU5EEAMSMgouUkVHSVNUUllfQ1JFREVOVElBTF9URVNUX1JFQVNPTl9TRUNSRVRfTUlTU0lORxAEEjgKNFJFR0lTVFJZX0NSRURFTlRJQUxfVEVTVF9SRUFTT05fUkVHSVNUUllfVU5BVkFJTEFCTEUQBRI0CjBSRUdJU1RSWV9DUkVERU5USUFMX1RFU1RfUkVBU09OX1JPTEVfVU5BVkFJTEFCTEUQBhI1CjFSRUdJU1RSWV9DUkVERU5USUFMX1RFU1RfUkVBU09OX0lNQUdFX1VOU1VQUE9SVEVEEAdC0AEKFGNvbS50ZW5raS5zYW5kYm94LnYxQhdSZWdpc3RyeUNyZWRlbnRpYWxQcm90b1ABWj1nby5sdXhvci5haS9zYW5kYm94L2ludGVybmFsL3Byb3RvL3RlbmtpL3NhbmRib3gvdjE7c2FuZGJveHYxogIDVFNYqgIQVGVua2kuU2FuZGJveC5WMcoCEFRlbmtpXFNhbmRib3hcVjHiAhxUZW5raVxTYW5kYm94XFYxXEdQQk1ldGFkYXRh6gISVGVua2k6OlNhbmRib3g6OlYxYgZwcm90bzM", [file_buf_validate_validate, file_google_protobuf_timestamp]);
 
 /**
  * @generated from message tenki.sandbox.v1.RegistryBasicAuth
@@ -417,6 +417,66 @@ export const DeleteRegistryCredentialResponseSchema: GenMessage<DeleteRegistryCr
   messageDesc(file_tenki_sandbox_v1_registry_credential, 15);
 
 /**
+ * @generated from message tenki.sandbox.v1.TestRegistryCredentialRequest
+ */
+export type TestRegistryCredentialRequest = Message<"tenki.sandbox.v1.TestRegistryCredentialRequest"> & {
+  /**
+   * @generated from field: string credential_id = 1;
+   */
+  credentialId: string;
+
+  /**
+   * An image on the credential's registry, e.g. ghcr.io/acme/app:latest; its manifest is read with the credential.
+   *
+   * @generated from field: string image = 2;
+   */
+  image: string;
+};
+
+/**
+ * Describes the message tenki.sandbox.v1.TestRegistryCredentialRequest.
+ * Use `create(TestRegistryCredentialRequestSchema)` to create a new message.
+ */
+export const TestRegistryCredentialRequestSchema: GenMessage<TestRegistryCredentialRequest> = /*@__PURE__*/
+  messageDesc(file_tenki_sandbox_v1_registry_credential, 16);
+
+/**
+ * @generated from message tenki.sandbox.v1.TestRegistryCredentialResponse
+ */
+export type TestRegistryCredentialResponse = Message<"tenki.sandbox.v1.TestRegistryCredentialResponse"> & {
+  /**
+   * @generated from field: bool ok = 1;
+   */
+  ok: boolean;
+
+  /**
+   * @generated from field: tenki.sandbox.v1.RegistryCredentialTestReason reason = 2;
+   */
+  reason: RegistryCredentialTestReason;
+
+  /**
+   * Why the test failed; empty when ok. Never contains the secret.
+   *
+   * @generated from field: string message = 3;
+   */
+  message: string;
+
+  /**
+   * The image's linux/amd64 manifest digest when ok.
+   *
+   * @generated from field: string image_digest = 4;
+   */
+  imageDigest: string;
+};
+
+/**
+ * Describes the message tenki.sandbox.v1.TestRegistryCredentialResponse.
+ * Use `create(TestRegistryCredentialResponseSchema)` to create a new message.
+ */
+export const TestRegistryCredentialResponseSchema: GenMessage<TestRegistryCredentialResponse> = /*@__PURE__*/
+  messageDesc(file_tenki_sandbox_v1_registry_credential, 17);
+
+/**
  * @generated from enum tenki.sandbox.v1.RegistryCredentialKind
  */
 export enum RegistryCredentialKind {
@@ -459,4 +519,72 @@ export enum RegistryCredentialKind {
  */
 export const RegistryCredentialKindSchema: GenEnum<RegistryCredentialKind> = /*@__PURE__*/
   enumDesc(file_tenki_sandbox_v1_registry_credential, 0);
+
+/**
+ * What reading an image manifest with a registry credential found.
+ *
+ * @generated from enum tenki.sandbox.v1.RegistryCredentialTestReason
+ */
+export enum RegistryCredentialTestReason {
+  /**
+   * @generated from enum value: REGISTRY_CREDENTIAL_TEST_REASON_UNSPECIFIED = 0;
+   */
+  UNSPECIFIED = 0,
+
+  /**
+   * The registry accepted the credential and the image has a linux/amd64 manifest.
+   *
+   * @generated from enum value: REGISTRY_CREDENTIAL_TEST_REASON_OK = 1;
+   */
+  OK = 1,
+
+  /**
+   * The registry, or the Google or AWS token service, rejected the credential; some registries also answer this for a
+   * repository that does not exist.
+   *
+   * @generated from enum value: REGISTRY_CREDENTIAL_TEST_REASON_AUTH_FAILED = 2;
+   */
+  AUTH_FAILED = 2,
+
+  /**
+   * The credential was accepted but the image or tag does not exist.
+   *
+   * @generated from enum value: REGISTRY_CREDENTIAL_TEST_REASON_IMAGE_NOT_FOUND = 3;
+   */
+  IMAGE_NOT_FOUND = 3,
+
+  /**
+   * The credential's secret was deleted or revoked; update the credential.
+   *
+   * @generated from enum value: REGISTRY_CREDENTIAL_TEST_REASON_SECRET_MISSING = 4;
+   */
+  SECRET_MISSING = 4,
+
+  /**
+   * The registry could not be reached, timed out or is not a public address.
+   *
+   * @generated from enum value: REGISTRY_CREDENTIAL_TEST_REASON_REGISTRY_UNAVAILABLE = 5;
+   */
+  REGISTRY_UNAVAILABLE = 5,
+
+  /**
+   * This deployment cannot assume AWS roles.
+   *
+   * @generated from enum value: REGISTRY_CREDENTIAL_TEST_REASON_ROLE_UNAVAILABLE = 6;
+   */
+  ROLE_UNAVAILABLE = 6,
+
+  /**
+   * The credential was accepted but the image is not a linux/amd64 image Luxor can build from.
+   *
+   * @generated from enum value: REGISTRY_CREDENTIAL_TEST_REASON_IMAGE_UNSUPPORTED = 7;
+   */
+  IMAGE_UNSUPPORTED = 7,
+}
+
+/**
+ * Describes the enum tenki.sandbox.v1.RegistryCredentialTestReason.
+ */
+export const RegistryCredentialTestReasonSchema: GenEnum<RegistryCredentialTestReason> = /*@__PURE__*/
+  enumDesc(file_tenki_sandbox_v1_registry_credential, 1);
 

@@ -19,6 +19,16 @@ export type {
 export type { EgressPolicy, EgressPolicySpec } from "./egress-policies.js";
 export { SandboxWarningCodes, type SandboxWarning, type SandboxWarningCode, type WarningHandler } from "./warning.js";
 export { PreviewUrlClient } from "./preview-url.js";
+export { RegistryCredentialClient } from "./registry-credentials.js";
+export type {
+  RegistryCredential,
+  RegistryCredentialAuth,
+  RegistryCredentialKind,
+  RegistryCredentialList,
+  RegistryCredentialRef,
+  RegistryCredentialTest,
+  RegistryCredentialTestReason,
+} from "./registry-credentials.js";
 export type { PreviewUrl, PreviewUrlListOptions, PreviewUrlOptions } from "./preview-url.js";
 export { isReady, isTerminal } from "./session.js";
 export { TailnetAuthKey } from "./tailnet.js";
@@ -226,7 +236,10 @@ export {
   ResumeWaitTimeoutError,
   PauseFailedError,
   InvalidTemplateSpecError,
+  TemplateSpecValidationError,
   TemplateNotFoundError,
+  RegistryCredentialNotFoundError,
+  RegistryCredentialRoleUnavailableError,
   RegistryImageNotFoundError,
   TemplateExistsError,
   TemplateBuildNotFoundError,

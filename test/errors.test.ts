@@ -1,3 +1,4 @@
+import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
@@ -18,12 +19,16 @@ import {
   IncompleteWriteError,
   InvalidArgumentError,
   InvalidStateError,
+  InvalidTemplateSpecError,
   mapError,
+  mapTemplateSpecError,
   mapWriteError,
   PermissionDeniedError,
   PortLimitExceededError,
   QuotaExceededError,
   RateLimitedError,
+  RegistryCredentialNotFoundError,
+  RegistryCredentialRoleUnavailableError,
   RegistryImageNotFoundError,
   ResumeFailedError,
   SandboxError,
@@ -44,6 +49,7 @@ import {
   TemplateBuildNotFoundError,
   TemplateExistsError,
   TemplateNotFoundError,
+  TemplateSpecValidationError,
   UnauthorizedError,
   UnavailableError,
   VolumeInUseError,
@@ -65,6 +71,12 @@ import {
   StorageMountNotFoundError as PublicStorageMountNotFoundError,
   UnavailableError as PublicUnavailableError,
 } from "../src/index.js";
+import {
+  FieldPathElementSchema,
+  FieldPathSchema,
+  ViolationSchema,
+  ViolationsSchema,
+} from "../src/internal/proto/buf/validate/validate_pb.js";
 import { parityVectors } from "./parity-vectors.js";
 
 describe("container image errors", () => {
@@ -486,6 +498,92 @@ describe("mapError", () => {
 
     it("keeps the data-plane-not-ready mapping ahead of the new codes", () => {
       expect(mapError(connectErr(Code.Unimplemented, "HTTP 404"))).toBeInstanceOf(DataPlaneNotReadyError);
+    });
+
+    it("maps registry credential errors to their own classes", () => {
+      const missing = mapError(connectErr(Code.NotFound, "registry credential not found"));
+      expect(missing).toBeInstanceOf(RegistryCredentialNotFoundError);
+      expect(missing).not.toBeInstanceOf(SessionNotFoundError);
+      const role = mapError(
+        connectErr(
+          Code.FailedPrecondition,
+          "AWS role registry credentials are not available; use AWS access keys instead",
+        ),
+      );
+      expect(role).toBeInstanceOf(RegistryCredentialRoleUnavailableError);
+      expect(role).not.toBeInstanceOf(InvalidStateError);
+    });
+
+    it.each([
+      { roots: ["name"] },
+      { roots: ["workspace_id"] },
+      { roots: ["tags"] },
+      { roots: ["parent_template_id"] },
+      { roots: ["build_env"] },
+      { roots: ["base_image_id"] },
+      { roots: ["resources"], fieldNumber: 7 },
+      { roots: ["builder_spec", "tags"] },
+      { roots: [""] },
+    ])("keeps non-spec violations as invalid arguments for $roots", ({ roots, fieldNumber }) => {
+      const details = roots.map((fieldName) => ({
+        desc: ViolationsSchema,
+        value: create(ViolationsSchema, {
+          violations: [{ field: { elements: fieldName ? [{ fieldName, fieldNumber }] : [] } }],
+        }),
+      }));
+      const err = new ConnectError("validation failed", Code.InvalidArgument, undefined, details);
+      const mapped = mapTemplateSpecError(err);
+      expect(mapped.constructor).toBe(InvalidArgumentError);
+      expect(mapped.message).toContain("validation failed");
+      expect(mapped.cause).toBe(err);
+    });
+
+    it("maps server template spec violations with spec JSON field paths", () => {
+      const err = new ConnectError("validation failed", Code.InvalidArgument, undefined, [
+        {
+          desc: ViolationsSchema,
+          value: create(ViolationsSchema, {
+            violations: [
+              create(ViolationSchema, {
+                field: create(FieldPathSchema, {
+                  elements: [
+                    create(FieldPathElementSchema, { fieldName: "builder_spec" }),
+                    create(FieldPathElementSchema, { fieldName: "steps", subscript: { case: "index", value: 0n } }),
+                    create(FieldPathElementSchema, { fieldName: "run" }),
+                  ],
+                }),
+                message: "exactly one of command or argv is required",
+              }),
+              create(ViolationSchema, {
+                field: create(FieldPathSchema, {
+                  elements: [
+                    create(FieldPathElementSchema, { fieldName: "base" }),
+                    create(FieldPathElementSchema, { fieldName: "container_image" }),
+                    create(FieldPathElementSchema, { fieldName: "credential_id" }),
+                  ],
+                }),
+                message: "value must be a valid UUID",
+              }),
+              create(ViolationSchema, {
+                field: { elements: [{ fieldName: "resources", fieldNumber: 8 }, { fieldName: "cpu_cores" }] },
+                message: "out of range",
+              }),
+            ],
+          }),
+        },
+      ]);
+      const mapped = mapTemplateSpecError(err);
+      expect(mapped).toBeInstanceOf(TemplateSpecValidationError);
+      expect(mapped).toBeInstanceOf(InvalidTemplateSpecError);
+      expect(mapped).toBeInstanceOf(InvalidArgumentError);
+      expect((mapped as TemplateSpecValidationError).violations.map((v) => v.field)).toEqual([
+        "builderSpec.steps[0].run",
+        "base.containerImage.credentialId",
+        "resources.cpuCores",
+      ]);
+      expect(mapTemplateSpecError(connectErr(Code.InvalidArgument, "bad"))).not.toBeInstanceOf(
+        TemplateSpecValidationError,
+      );
     });
 
     it("maps unknown code to SandboxError", () => {

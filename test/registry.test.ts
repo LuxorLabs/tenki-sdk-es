@@ -530,6 +530,19 @@ describe("TenkiSandbox registry APIs", () => {
     expect(deleted).toMatchObject({ revokedTokenCount: 1, revokedGrantCount: 2 });
   });
 
+  it("treats a 36-character ref with four dashes as a ref, not an image ID", async () => {
+    const rpcClient = makeRpcClient({
+      deleteRegistryImage: vi.fn(async () => create(DeleteRegistryImageResponseSchema, { image: makeImage() })),
+    });
+    const sdk = makeSdk(rpcClient);
+
+    await sdk.deleteRegistryImage("work1/image-alpine-3-19-87dddae56e14");
+
+    const [req] = rpcClient.deleteRegistryImage.mock.calls[0] as [{ ref?: string; imageId?: string }];
+    expect(req.ref).toBe("work1/image-alpine-3-19-87dddae56e14");
+    expect(req.imageId).toBeUndefined();
+  });
+
   it("deletes registry image versions", async () => {
     const rpcClient = makeRpcClient({
       deleteRegistryImageVersion: vi.fn(async () =>

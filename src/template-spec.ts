@@ -1,6 +1,6 @@
 import { clone, create, fromJson, toJson, type JsonValue } from "@bufbuild/protobuf";
 
-import { InvalidTemplateSpecError } from "./errors.js";
+import { InvalidTemplateSpecError, TemplateSpecValidationError } from "./errors.js";
 import type {
   TemplateBuildSpec as ProtoTemplateBuildSpec,
   TemplateRuntime as ProtoTemplateRuntime,
@@ -64,6 +64,8 @@ export interface ContainerImageOptions {
   user?: string;
   /** Added to the image's ENV, replacing variables of the same name, for build steps, the start command and every command run in the sandbox. */
   env?: Record<string, string>;
+  /** Registry credential (or its ID) to pull a private image with; omitted uses the workspace's credential for the image's registry, if any. */
+  credential?: string | { id: string };
 }
 
 export interface GitContextOptions {
@@ -273,8 +275,7 @@ export class TemplateSpec {
       );
     }
     const violations = this.validate();
-    if (violations.length)
-      throw new InvalidTemplateSpecError(violations.map((v) => `${v.field}: ${v.message}`).join("; "));
+    if (violations.length) throw new TemplateSpecValidationError(violations);
     if (
       !p.runtime ||
       (p.runtime.runAt !== TemplateRuntimeRunAt.UNSPECIFIED && p.runtime.runAt !== TemplateRuntimeRunAt.BOOT)
@@ -299,7 +300,7 @@ export class TemplateSpec {
   }
 
   /**
-   * Base on a public OCI image such as "ubuntu:24.04" or "ghcr.io/acme/env@sha256:..."; the build pins tags to a digest.
+   * Base on an OCI image such as "ubuntu:24.04" or "ghcr.io/acme/env@sha256:..."; the build pins tags to a digest.
    * Steps, exec and the start command run as the image's USER (or `options.user`) with its ENV (plus `options.env`) and WORKDIR.
    */
   fromContainerImage(ref: string, options?: ContainerImageOptions): TemplateSpec {
@@ -312,6 +313,8 @@ export class TemplateSpec {
             platform: options?.platform?.trim() ?? "",
             user: options?.user?.trim() ?? "",
             env: { ...options?.env },
+            credentialId:
+              (typeof options?.credential === "string" ? options.credential : options?.credential?.id)?.trim() ?? "",
           }),
         },
       });
@@ -520,7 +523,7 @@ export class TemplateSpec {
       v.push({ field: "base.image", message: "image must not be empty" });
     } else if (p.base.source.case === "containerImage") {
       if (p.base.source.value.ref.trim() === "") {
-        v.push({ field: "base.containerImage.ref", message: "container image reference must not be empty" });
+        v.push({ field: "base.containerImage.ref", message: "container image reference cannot be empty" });
       }
       validateContainerImageEnv(p.base.source.value.env, v);
     } else if (p.base.source.case === "templateId" && !UUID_RE.test(p.base.source.value)) {

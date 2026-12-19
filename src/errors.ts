@@ -1,5 +1,8 @@
 import { Code, ConnectError } from "@connectrpc/connect";
 
+import { ViolationsSchema } from "./internal/proto/buf/validate/validate_pb.js";
+import type { TemplateSpecViolation } from "./template-spec.js";
+
 export class SandboxError extends Error {
   constructor(message: string, options?: ErrorOptions) {
     super(message, options);
@@ -177,6 +180,13 @@ export class StorageMountAttachCancelledError extends SandboxError {
 export class StorageConnectionDisabledError extends SandboxError {
   name = "StorageConnectionDisabledError";
 }
+export class RegistryCredentialNotFoundError extends SandboxError {
+  name = "RegistryCredentialNotFoundError";
+}
+/** This deployment does not support AWS role registry credentials; use AWS access keys. */
+export class RegistryCredentialRoleUnavailableError extends SandboxError {
+  name = "RegistryCredentialRoleUnavailableError";
+}
 export class RegistryImageNotFoundError extends SandboxError {
   name = "RegistryImageNotFoundError";
 }
@@ -263,8 +273,88 @@ export class TemplateBuildInProgressError extends SandboxError {
   name = "TemplateBuildInProgressError";
 }
 
-export class InvalidTemplateSpecError extends SandboxError {
+export class InvalidTemplateSpecError extends InvalidArgumentError {
   name = "InvalidTemplateSpecError";
+}
+
+/**
+ * Every violation in a template spec, found locally or by the server, with field paths spelled as in the spec JSON
+ * (`base.containerImage.ref`). Also an InvalidTemplateSpecError and an InvalidArgumentError, which older SDK versions
+ * threw here.
+ */
+export class TemplateSpecValidationError extends InvalidTemplateSpecError {
+  name = "TemplateSpecValidationError";
+
+  constructor(
+    public readonly violations: TemplateSpecViolation[],
+    options?: ErrorOptions,
+  ) {
+    super(`invalid template spec: ${violations.map(formatViolation).join("; ")}`, options);
+  }
+}
+
+function formatViolation(violation: TemplateSpecViolation): string {
+  return violation.field ? `${violation.field}: ${violation.message}` : violation.message;
+}
+
+const TEMPLATE_SPEC_ROOTS = new Set([
+  "builder_spec",
+  "builderSpec",
+  "base",
+  "container_image",
+  "containerImage",
+  "spec_version",
+  "specVersion",
+  "workdir",
+  "context",
+  "build",
+  "steps",
+  "runtime",
+  "user",
+]);
+
+/** Server-side protovalidate violations, only when every violation belongs to the spec. */
+function templateSpecViolations(err: ConnectError): TemplateSpecViolation[] | undefined {
+  if (err.code !== Code.InvalidArgument) return undefined;
+  const violations: TemplateSpecViolation[] = [];
+  for (const violation of err.findDetails(ViolationsSchema).flatMap((detail) => detail.violations)) {
+    const elements = violation.field?.elements;
+    if (!elements?.length) return undefined;
+    const root = elements[0];
+    // TemplateBuildSpec.resources is field 8. Legacy create/update resources is field 7.
+    const specResources = root.fieldName === "resources" && root.fieldNumber === 8;
+    if (!TEMPLATE_SPEC_ROOTS.has(root.fieldName) && !specResources) return undefined;
+    violations.push({
+      field: elements
+        .map((element) => {
+          const name = element.fieldName.replace(/_([a-z0-9])/g, (_, c: string) => c.toUpperCase());
+          switch (element.subscript.case) {
+            case "index":
+            case "intKey":
+            case "uintKey":
+            case "boolKey":
+              return `${name}[${String(element.subscript.value)}]`;
+            case "stringKey":
+              return `${name}[${JSON.stringify(element.subscript.value)}]`;
+            default:
+              return name;
+          }
+        })
+        .join(".")
+        .replace(/\.\[/g, "["),
+      message: violation.message ?? "",
+    });
+  }
+  return violations.length > 0 ? violations : undefined;
+}
+
+/** Maps errors from template create, update and build, whose spec violations come back as one typed error. */
+export function mapTemplateSpecError(err: unknown): SandboxError {
+  if (err instanceof ConnectError) {
+    const violations = templateSpecViolations(err);
+    if (violations) return new TemplateSpecValidationError(violations, { cause: err });
+  }
+  return mapError(err);
 }
 
 export class TemplateRuntimeFailedError extends SandboxError {
@@ -467,6 +557,7 @@ export function mapError(err: unknown): SandboxError {
       if (msg.includes("template build")) return new TemplateBuildNotFoundError(message, { cause });
       if (msg.includes("template")) return new TemplateNotFoundError(message, { cause });
       if (msg.includes("registry image")) return new RegistryImageNotFoundError(message, { cause });
+      if (msg.includes("registry credential")) return new RegistryCredentialNotFoundError(message, { cause });
       if (msg.includes("no such file or directory")) return new FileNotFoundError(message, { cause });
       if (msg.includes("session")) return new SessionNotFoundError(message, { cause });
       if (msg.includes("snapshot")) return new SnapshotNotFoundError(message, { cause });
@@ -509,6 +600,8 @@ export function mapError(err: unknown): SandboxError {
       if (msg.includes("volume is attached") || msg.includes("volume is in use"))
         return new VolumeInUseError(message, { cause });
       if (msg.includes("inbound access is disabled")) return new InboundDisabledError(message, { cause });
+      if (msg.includes("role registry credentials are not available"))
+        return new RegistryCredentialRoleUnavailableError(message, { cause });
       if (msg.includes("ssh")) return new SSHUnavailableError(message, { cause });
       return new InvalidStateError(message, { cause });
     case Code.Aborted:

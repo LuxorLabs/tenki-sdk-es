@@ -36,11 +36,13 @@ import { readEnv } from "./env.js";
 import {
   InvalidTemplateSpecError,
   mapError,
+  mapTemplateSpecError,
   SessionTerminatedError,
   SnapshotNotFoundError,
   SnapshotWaitTimeoutError,
   templateBuildFailedError,
   TemplateRuntimeFailedError,
+  TemplateSpecValidationError,
   VolumeSyncPendingError,
   WaitReadyFailedError,
 } from "./errors.js";
@@ -152,6 +154,7 @@ import type {
 import { validateUpdateMaxDurationMs } from "./options.js";
 import { advancePageToken, automaticPageSize } from "./pagination.js";
 import { PreviewUrlClient } from "./preview-url.js";
+import { RegistryCredentialClient } from "./registry-credentials.js";
 import type {
   RegistryDeleteResult,
   RegistryImage,
@@ -207,7 +210,7 @@ import {
   storageTestReasonFromProto,
 } from "./storage.js";
 import { tailnetAttachmentToProto } from "./tailnet.js";
-import type { TemplateSpec, TemplateSpecViolation } from "./template-spec.js";
+import type { TemplateSpec } from "./template-spec.js";
 import type {
   Template,
   TemplateBuild,
@@ -243,6 +246,8 @@ export class TenkiSandbox implements AsyncDisposable {
   private readonly warningHandler?: WarningHandler;
   private sessionManager?: Http2SessionManager;
   readonly previewUrls: PreviewUrlClient;
+  /** Registry credentials container image builds pull private images with. */
+  readonly registryCredentials: RegistryCredentialClient;
 
   constructor(options?: ClientOptions) {
     this.warningHandler =
@@ -281,6 +286,7 @@ export class TenkiSandbox implements AsyncDisposable {
     this.rpcClient = createClient(SandboxService, transport);
     this.sshGatewayClient = createClient(SSHGatewayClientService, transport);
     this.previewUrls = new PreviewUrlClient(this.rpcClient);
+    this.registryCredentials = new RegistryCredentialClient(this.rpcClient);
 
     const sshOptions: SSHConnectOptions = {
       ...(options?.rootCertificates !== undefined ? { rootCertificates: options.rootCertificates } : {}),
@@ -1569,7 +1575,7 @@ export class TenkiSandbox implements AsyncDisposable {
       emitWarnings(this.warningHandler, warnings);
       return { ...templateFromProto(resp.template!), warnings };
     } catch (err) {
-      throw mapError(err);
+      throw mapTemplateSpecError(err);
     }
   }
 
@@ -1642,7 +1648,7 @@ export class TenkiSandbox implements AsyncDisposable {
       emitWarnings(this.warningHandler, warnings);
       return { ...templateFromProto(resp.template!), warnings };
     } catch (err) {
-      throw mapError(err);
+      throw mapTemplateSpecError(err);
     }
   }
 
@@ -1670,7 +1676,7 @@ export class TenkiSandbox implements AsyncDisposable {
       );
       build = { ...templateBuildFromProto(resp.build)!, warnings: templateWarningsFromProto(resp.warnings) };
     } catch (err) {
-      throw mapError(err);
+      throw mapTemplateSpecError(err);
     }
     emitWarnings(this.warningHandler, build.warnings ?? []);
     if (options?.waitForCompletion) {
@@ -1847,17 +1853,14 @@ function assertNoLegacyTemplateFields<T extends object>(options: T, legacyFields
 function assertValidTemplateSpec(spec: TemplateSpec): void {
   const violations = spec.validate();
   if (violations.length === 0) return;
-  throw new InvalidTemplateSpecError(
-    `invalid template spec: ${violations.map(formatTemplateSpecViolation).join("; ")}`,
-  );
+  throw new TemplateSpecValidationError(violations);
 }
 
-function formatTemplateSpecViolation(violation: TemplateSpecViolation): string {
-  return `${violation.field}: ${violation.message}`;
-}
+// Strict, so a 36-character ref with four dashes, such as ws/image-alpine-3-19-87dddae56e14, stays a ref.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function looksLikeUUID(value: string): boolean {
-  return value.length === 36 && (value.match(/-/g)?.length ?? 0) === 4;
+  return UUID_RE.test(value);
 }
 
 function stripRegistryTag(value: string): string {

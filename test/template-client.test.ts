@@ -2,7 +2,12 @@ import { create } from "@bufbuild/protobuf";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TenkiSandbox } from "../src/client.js";
-import { ContainerImageTooLargeError, InvalidTemplateSpecError, TemplateBuildFailedError } from "../src/errors.js";
+import {
+  ContainerImageTooLargeError,
+  InvalidTemplateSpecError,
+  TemplateBuildFailedError,
+  TemplateSpecValidationError,
+} from "../src/errors.js";
 import { RegistryImageSchema } from "../src/internal/proto/tenki/sandbox/v1/registry_pb.js";
 import {
   CreateSessionResponseSchema,
@@ -213,7 +218,7 @@ describe("TenkiSandbox template APIs", () => {
     await expect(sdk.createTemplate({ workspaceId: "workspace-1", name: "node-api", spec: invalid })).rejects.toThrow(
       InvalidTemplateSpecError,
     );
-    await expect(sdk.updateTemplate("template-1", { spec: invalid })).rejects.toThrow(InvalidTemplateSpecError);
+    await expect(sdk.updateTemplate("template-1", { spec: invalid })).rejects.toThrow(TemplateSpecValidationError);
     expect(rpcClient.createTemplate).not.toHaveBeenCalled();
     expect(rpcClient.updateTemplate).not.toHaveBeenCalled();
   });
