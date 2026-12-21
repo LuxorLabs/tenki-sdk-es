@@ -853,6 +853,19 @@ if (vcpus?.max !== undefined) console.log(`${vcpus.current} of ${vcpus.max} vCPU
 Concurrent compute is reported as `max_concurrent_vcpus` (a count) and `max_concurrent_memory` (bytes) when the
 Workspace has those limits. `max_concurrent_jobs` is still returned for older clients; prefer the compute entries.
 
+## Default base
+
+The server picks the base of a sandbox or template that names none from the workspace's policy:
+`getBaseImageDefaults()` returns what it resolves to, including the guest user and home directory.
+
+```typescript
+const defaults = await sandbox.getBaseImageDefaults(); // "" uses the API key's workspace
+// defaults.baseImageVersion is "v1" or "v2"; defaults.warnings carries the server's notices
+```
+
+A workspace on base v2 still accepts an explicit base v1 request, and a template on a base v1 parent keeps that
+base; once base v2 is live they can carry a deprecation warning.
+
 ## Error Handling
 
 All SDK errors extend `SandboxError`:

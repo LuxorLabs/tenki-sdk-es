@@ -4,6 +4,7 @@ import { ConnectError, createClient, type Client } from "@connectrpc/connect";
 import { createGrpcTransport, type Http2SessionManager } from "@connectrpc/connect-node";
 
 import { createAuthInterceptor, resolveAuthToken } from "./auth.js";
+import { baseImageDefaultsFromProto, type BaseImageDefaults } from "./base-image-defaults.js";
 import type { CIRunnerSizes } from "./ci-runner-sizes.js";
 import {
   BASE_URL_ENVS,
@@ -85,6 +86,7 @@ import {
   DeleteSnapshotRequestSchema,
   DeleteStorageConnectionRequestSchema,
   DeleteVolumeRequestSchema,
+  GetBaseImageDefaultsRequestSchema,
   GetEgressPolicyRequestSchema,
   GetSessionCostRequestSchema,
   GetSessionMetricsRequestSchema,
@@ -1093,6 +1095,18 @@ export class TenkiSandbox implements AsyncDisposable {
         reason: storageTestReasonFromProto(resp.reason),
         message: resp.errorMessage,
       };
+    } catch (err) {
+      throw mapError(err);
+    }
+  }
+
+  /** The workspace's default base; an empty workspaceId uses the API key's workspace. */
+  async getBaseImageDefaults(workspaceId = ""): Promise<BaseImageDefaults> {
+    try {
+      const resp = await this.rpcClient.getBaseImageDefaults(
+        create(GetBaseImageDefaultsRequestSchema, { workspaceId: workspaceId.trim() }),
+      );
+      return baseImageDefaultsFromProto(resp.defaults, resp.warnings);
     } catch (err) {
       throw mapError(err);
     }

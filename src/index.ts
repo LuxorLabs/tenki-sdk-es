@@ -18,6 +18,7 @@ export type {
 } from "./session.js";
 export type { EgressPolicy, EgressPolicySpec } from "./egress-policies.js";
 export { SandboxWarningCodes, type SandboxWarning, type SandboxWarningCode, type WarningHandler } from "./warning.js";
+export type { BaseImageDefaults, TemplateBaseImageDefaults } from "./base-image-defaults.js";
 export { PreviewUrlClient } from "./preview-url.js";
 export { RegistryCredentialClient } from "./registry-credentials.js";
 export type {
