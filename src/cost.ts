@@ -12,7 +12,8 @@ import {
 /**
  * `ACCRUING`: metering is still running and amounts can grow. `FINAL`: the
  * session has ended and amounts will not change. `UNAVAILABLE`: the session
- * started before per-session cost tracking, so no amounts are reported.
+ * started before per-session cost tracking or is a Luxor CI job billed as runner
+ * usage, so no amounts are reported.
  */
 export type SessionCostStatus = "UNSPECIFIED" | "ACCRUING" | "FINAL" | "UNAVAILABLE";
 

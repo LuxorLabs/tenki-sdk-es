@@ -9062,7 +9062,7 @@ export enum SessionCostStatus {
   FINAL = 2,
 
   /**
-   * The session started before per-session cost tracking; no amounts are reported.
+   * The session started before per-session cost tracking or is a Luxor CI job billed as runner usage; no amounts are reported.
    *
    * @generated from enum value: SESSION_COST_STATUS_UNAVAILABLE = 3;
    */
