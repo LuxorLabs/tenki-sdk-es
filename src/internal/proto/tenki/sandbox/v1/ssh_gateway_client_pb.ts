@@ -248,7 +248,7 @@ export type ActiveSSHGateway = Message<"tenki.sandbox.v1.ActiveSSHGateway"> & {
   healthy: boolean;
 
   /**
-   * Luxor Edge-fronted WebSocket bridge URL for `tenki sandbox ssh`. Empty when
+   * Luxor Edge-fronted WebSocket bridge URL for `luxor sandbox ssh`. Empty when
    * the gateway has no Luxor Edge bridge. The SDK constructs the per-session URL
    * by appending "/v1/ssh/<session_id>".
    *
@@ -269,7 +269,7 @@ export const ActiveSSHGatewaySchema: GenMessage<ActiveSSHGateway> = /*@__PURE__*
  */
 export const SSHGatewayClientService: GenService<{
   /**
-   * Cert issuance — called by tenki CLI / SDK on every `tenki sandbox ssh`
+   * Cert issuance — called by the luxor CLI / SDK on every `luxor sandbox ssh`
    * invocation. Returns a short-lived OpenSSH user cert signed by the active
    * intermediate CA.
    *
@@ -281,7 +281,7 @@ export const SSHGatewayClientService: GenService<{
     output: typeof IssueSandboxSSHCertResponseSchema;
   },
   /**
-   * Active gateway endpoints — called by tenki CLI / SDK to learn DNS targets.
+   * Active gateway endpoints — called by the luxor CLI / SDK to learn DNS targets.
    *
    * @generated from rpc tenki.sandbox.v1.SSHGatewayClientService.ListActiveSSHGateways
    */
