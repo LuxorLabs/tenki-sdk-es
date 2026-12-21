@@ -217,7 +217,8 @@ import {
 import { tailnetAttachmentToProto } from "./tailnet.js";
 import type { LocalContext, TemplateContextArchive } from "./template-context.js";
 import { uploadTemplateContext } from "./template-context.js";
-import { dockerfileReadsContext, type TemplateSpec } from "./template-spec.js";
+import { dockerfileReadsContext, isWellFormedBase } from "./template-spec.js";
+import type { TemplateSpec, TemplateSpecViolation } from "./template-spec.js";
 import type {
   Template,
   TemplateBuild,
@@ -433,6 +434,14 @@ export class TenkiSandbox implements AsyncDisposable {
     if ([image, snapshotId, templateSpecId, containerImage?.ref].filter(Boolean).length > 1) {
       throw new Error("Only one of image, containerImage, snapshotId, or fromTemplateSpec may be set");
     }
+    const fromBaseImageSet = options?.fromBaseImage !== undefined;
+    const fromBaseImage = typeof options?.fromBaseImage === "string" ? options.fromBaseImage.trim() : "";
+    if (fromBaseImageSet && !isWellFormedBase(fromBaseImage)) {
+      throw new Error("Not a valid sandbox base version");
+    }
+    if (fromBaseImageSet && (image || snapshotId || templateSpecId || containerImage)) {
+      throw new Error("fromBaseImage cannot be combined with image, containerImage, snapshotId, or fromTemplateSpec");
+    }
     const hasSource = Boolean(image || snapshotId || templateSpecId || containerImage);
     const cpuCores = options?.cpuCores ?? (hasSource ? undefined : DEFAULT_CPU_CORES);
     const memoryMb = options?.memoryMb ?? (hasSource ? undefined : DEFAULT_MEMORY_MB);
@@ -476,6 +485,7 @@ export class TenkiSandbox implements AsyncDisposable {
         failIfNotReady: true,
       });
     }
+    if (fromBaseImageSet) req.baseImageVersion = fromBaseImage;
 
     const workspaceId = options?.workspaceId?.trim();
     if (workspaceId) req.workspaceId = workspaceId;

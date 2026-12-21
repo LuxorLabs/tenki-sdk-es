@@ -1777,3 +1777,36 @@ describe("guest control capability", () => {
     expect(session.guestControlDenied).toBe(denied);
   });
 });
+describe("Session base image mapping", () => {
+  it.each([
+    {
+      name: "When_an_older_server_sends_no_base_then_should_map_an_empty_base",
+      first: undefined,
+      refreshed: undefined,
+      want: ["", "", ""],
+    },
+    {
+      name: "When_the_server_returns_a_base_then_should_map_it_and_follow_refreshes",
+      first: "sandbox-v2",
+      refreshed: "sandbox",
+      want: ["sandbox-v2", "sandbox-v2", "sandbox"],
+    },
+  ])("$name", async ({ first, refreshed, want }) => {
+    let baseImageId = first;
+    const client = new TenkiSandbox({
+      authToken: "tk_SYNTHETIC_CANARY_NOT_A_CREDENTIAL",
+      transport: createRouterTransport((router) =>
+        router.service(SandboxService, {
+          getSession: () => ({ session: { id: "session", state: SessionState.RUNNING, baseImageId } }),
+        }),
+      ),
+    });
+    const session = await client.get("session");
+    const mapped = [session.baseImageId, session.toJSON().baseImageId];
+    baseImageId = refreshed;
+
+    await session.refresh();
+
+    expect([...mapped, session.baseImageId]).toEqual(want);
+  });
+});

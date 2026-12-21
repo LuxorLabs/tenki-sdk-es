@@ -174,7 +174,7 @@ describe("TenkiSandbox template APIs", () => {
       ),
     };
     const spec = new TemplateSpec()
-      .fromImage("sandbox-v2")
+      .fromBaseImage("v2")
       .withGitContext({ repo: "https://github.com/acme/node-api", ref: "main" })
       .run("npm ci");
 
@@ -185,7 +185,7 @@ describe("TenkiSandbox template APIs", () => {
     });
 
     const request = rpcClient.createTemplate.mock.calls[0]?.[0];
-    expect(request.builderSpec?.specVersion).toBe("tenki.template.v1");
+    expect(request.builderSpec?.specVersion).toBe("sandbox.template.v1");
     expect(request.builderSpec?.base?.source).toEqual({ case: "image", value: "sandbox-v2" });
     expect(request.builderSpec?.steps).toHaveLength(1);
     expect(template.spec).toBeInstanceOf(TemplateSpec);

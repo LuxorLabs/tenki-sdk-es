@@ -1,3 +1,4 @@
+import { BinaryReader, WireType } from "@bufbuild/protobuf/wire";
 import { Code, ConnectError } from "@connectrpc/connect";
 
 import { ViolationsSchema } from "./internal/proto/buf/validate/validate_pb.js";
@@ -293,6 +294,10 @@ export function imageNotReadyBuildId(err: unknown): string {
 
 export class TemplateBuildInProgressError extends SandboxError {
   name = "TemplateBuildInProgressError";
+}
+/** No host offers the requested base image version yet; also an InvalidStateError, which older SDK versions raised here. */
+export class BaseImageUnavailableError extends InvalidStateError {
+  name = "BaseImageUnavailableError";
 }
 
 export class InvalidTemplateSpecError extends InvalidArgumentError {
@@ -604,11 +609,15 @@ export function mapError(err: unknown): SandboxError {
       return new QuotaExceededError(message, { cause });
     }
     case Code.FailedPrecondition:
+      if (errorInfoReason(connectErr) === BASE_IMAGE_UNAVAILABLE_REASON)
+        return new BaseImageUnavailableError(message, { cause });
       if (msg.includes("disabled by luxor") || msg.includes("disabled by tenki"))
         return new StorageConnectionDisabledError(message, { cause });
       if (msg.includes("snapshot not yet durable")) {
         return new SnapshotNotDurableError(message, { cause });
       }
+      // Engines that predate the BASE_IMAGE_UNAVAILABLE reason.
+      if (msg.includes("host advertises")) return new BaseImageUnavailableError(message, { cause });
       if (msg.includes("template build already in progress") || msg.includes("build in progress"))
         return new TemplateBuildInProgressError(message, { cause });
       if (msg.includes("terminated")) return new SessionTerminatedError(message, { cause });
@@ -639,6 +648,32 @@ export function mapError(err: unknown): SandboxError {
     default:
       return new SandboxError(message, { cause });
   }
+}
+
+const ERROR_INFO_TYPE = "google.rpc.ErrorInfo";
+const BASE_IMAGE_UNAVAILABLE_REASON = "BASE_IMAGE_UNAVAILABLE";
+
+// A detail type may keep its type.googleapis.com/ prefix, as the Go and Python SDKs also accept.
+function isErrorInfoType(type: string): boolean {
+  return type === ERROR_INFO_TYPE || type.endsWith(`/${ERROR_INFO_TYPE}`);
+}
+
+/** Reads the reason of a google.rpc.ErrorInfo detail, or "" when the error carries none. */
+export function errorInfoReason(err: ConnectError): string {
+  for (const detail of err.details) {
+    if (!("type" in detail) || !isErrorInfoType(detail.type)) continue;
+    try {
+      const reader = new BinaryReader(detail.value);
+      while (reader.pos < reader.len) {
+        const [field, wireType] = reader.tag();
+        if (field === 1 && wireType === WireType.LengthDelimited) return reader.string();
+        reader.skip(wireType);
+      }
+    } catch {
+      continue;
+    }
+  }
+  return "";
 }
 
 /** Maps errors from write RPCs, the only RPCs whose data_loss means an incomplete write. */

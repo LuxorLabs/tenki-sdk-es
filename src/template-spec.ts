@@ -4,6 +4,7 @@ import { clone, create, fromJson, toJson, type JsonValue } from "@bufbuild/proto
 
 import { InvalidTemplateSpecError, TemplateSpecValidationError } from "./errors.js";
 import type {
+  TemplateBase as ProtoTemplateBase,
   TemplateBuildSpec as ProtoTemplateBuildSpec,
   TemplateRuntime as ProtoTemplateRuntime,
   TemplateRunStep,
@@ -44,10 +45,32 @@ import {
 import { secretFileToProto, validSecretFiles, type RuntimeSecretFile } from "./secret-files.js";
 import type { LocalContext } from "./template-context.js";
 
+/** Spec version for the v1 base image "sandbox". */
 export const TEMPLATE_SPEC_VERSION = "tenki.template.v1";
 
-/** Successor of TEMPLATE_SPEC_VERSION; accepted once enabled for the environment and defaults workdir to /home/sandbox. */
+/** Builds on the v2 base image "sandbox-v2", whose account is sandbox in /home/sandbox. */
+export const TEMPLATE_SPEC_VERSION_SANDBOX = "sandbox.template.v1";
+
+/** @deprecated No longer accepted by servers; use TEMPLATE_SPEC_VERSION_SANDBOX. */
 export const TEMPLATE_SPEC_VERSION_LUXOR = "luxor.template.v1";
+
+/** Base image versions; the engine decides which ones a workspace may use. */
+export const BASE_IMAGE_V1 = "v1";
+export const BASE_IMAGE_V2 = "v2";
+export type SandboxBaseImageVersion = typeof BASE_IMAGE_V1 | typeof BASE_IMAGE_V2;
+
+const BASE_IMAGE_SANDBOX = "sandbox";
+const BASE_IMAGE_SANDBOX_V2 = "sandbox-v2";
+
+/** @internal */
+export function isSandboxBase(base: string): base is SandboxBaseImageVersion {
+  return base === BASE_IMAGE_V1 || base === BASE_IMAGE_V2;
+}
+
+/** @internal The syntax of a base name; which names exist is the engine's call. */
+export function isWellFormedBase(base: string): boolean {
+  return /^[a-z0-9][a-z0-9._-]{0,31}$/.test(base);
+}
 
 /** A passwd account name or a numeric uid. */
 const TEMPLATE_USER_RE = /^[a-z_][a-z0-9_-]*$|^(0|[1-9][0-9]*)$/;
@@ -341,15 +364,17 @@ function normalizeAuthoredEnums(value: JsonValue, toAuthored: boolean, path: str
   return Object.entries(values).find(([, protobufName]) => protobufName === value)?.[0] ?? value;
 }
 
-/** Immutable fluent builder for the typed v1 template build spec; defaults to base image "sandbox". */
+/** Immutable fluent builder for the typed template build spec; defaults to base image "sandbox". */
 export class TemplateSpec {
   private proto: ProtoTemplateBuildSpec;
   private local?: LocalContext;
+  /** Records a `fromBaseImage` value that is neither v1 nor v2, for `validate` to report. */
+  private invalidBase = false;
 
   constructor() {
     this.proto = create(TemplateBuildSpecSchema, {
       specVersion: TEMPLATE_SPEC_VERSION,
-      base: { source: { case: "image", value: "sandbox" } },
+      base: { source: { case: "image", value: BASE_IMAGE_SANDBOX } },
     });
   }
 
@@ -393,18 +418,26 @@ export class TemplateSpec {
   toDirectRuntimeProto(): ProtoTemplateRuntime {
     const p = this.toProto();
     if (
-      p.base?.source.case !== "image" ||
-      p.base.source.value !== "sandbox" ||
+      // A saved runtime spec may omit the base or keep the builder's default one; the launch base replaces either.
+      (p.base?.source.case !== undefined &&
+        !(p.base.source.case === "image" && p.base.source.value === BASE_IMAGE_SANDBOX)) ||
       p.context ||
       p.build ||
       p.steps.length ||
       p.resources
     ) {
       throw new InvalidTemplateSpecError(
-        "directRuntime accepts runtime settings only; configure the launch image and resources on create",
+        "directRuntime accepts runtime settings only; configure the launch image, base (fromBaseImage) and resources on create",
       );
     }
-    const violations = this.validate();
+    const defaults = create(TemplateBuildSpecSchema, {
+      specVersion: TEMPLATE_SPEC_VERSION,
+      base: { source: { case: "image", value: BASE_IMAGE_SANDBOX } },
+    });
+    const filled = clone(TemplateBuildSpecSchema, p);
+    if (filled.base?.source.case === undefined) filled.base = defaults.base;
+    if (filled.specVersion.trim() === "") filled.specVersion = defaults.specVersion;
+    const violations = this.violations(filled);
     if (violations.length) throw new TemplateSpecValidationError(violations);
     if (
       !p.runtime ||
@@ -422,11 +455,31 @@ export class TemplateSpec {
     return normalizeAuthoredEnums(toJson(TemplateBuildSpecSchema, this.proto), true);
   }
 
+  /** Build on "v1" ("sandbox", TEMPLATE_SPEC_VERSION) or "v2" ("sandbox-v2", TEMPLATE_SPEC_VERSION_SANDBOX). */
+  fromBaseImage(base: SandboxBaseImageVersion): TemplateSpec {
+    const requested = typeof base === "string" ? base.trim() : "";
+    if (!isSandboxBase(requested)) {
+      const next = TemplateSpec.fromProto(this.proto);
+      next.local = this.local;
+      next.invalidBase = true;
+      return next;
+    }
+    const v2 = requested === BASE_IMAGE_V2;
+    const next = this.withBase({ case: "image", value: v2 ? BASE_IMAGE_SANDBOX_V2 : BASE_IMAGE_SANDBOX });
+    next.proto.specVersion = v2 ? TEMPLATE_SPEC_VERSION_SANDBOX : TEMPLATE_SPEC_VERSION;
+    return next;
+  }
+
+  /** Set the spec version, such as TEMPLATE_SPEC_VERSION_SANDBOX for a child of a template or snapshot on the v2 base. */
+  specVersion(version: string): TemplateSpec {
+    return this.update((p) => {
+      p.specVersion = version.trim();
+    });
+  }
+
   /** Base on a Luxor-managed image ID or qualified Luxor registry ref; see fromContainerImage for OCI images. */
   fromImage(image: string): TemplateSpec {
-    return this.update((p) => {
-      p.base = create(TemplateBaseSchema, { source: { case: "image", value: image.trim() } });
-    });
+    return this.withBase({ case: "image", value: image.trim() });
   }
 
   /**
@@ -434,19 +487,15 @@ export class TemplateSpec {
    * Steps, exec and the start command run as the image's USER (or `options.user`) with its ENV (plus `options.env`) and WORKDIR.
    */
   fromContainerImage(ref: string, options?: ContainerImageOptions): TemplateSpec {
-    return this.update((p) => {
-      p.base = create(TemplateBaseSchema, {
-        source: {
-          case: "containerImage",
-          value: create(TemplateContainerImageSchema, {
-            ref: ref.trim(),
-            platform: options?.platform?.trim() ?? "",
-            user: options?.user?.trim() ?? "",
-            env: { ...options?.env },
-            credentialId: credentialIdOf(options?.credential),
-          }),
-        },
-      });
+    return this.withBase({
+      case: "containerImage",
+      value: create(TemplateContainerImageSchema, {
+        ref: ref.trim(),
+        platform: options?.platform?.trim() ?? "",
+        user: options?.user?.trim() ?? "",
+        env: { ...options?.env },
+        credentialId: credentialIdOf(options?.credential),
+      }),
     });
   }
 
@@ -475,17 +524,13 @@ export class TemplateSpec {
   /** Base on a parent template. */
   fromTemplate(template: string | { id: string }): TemplateSpec {
     const id = typeof template === "string" ? template.trim() : template.id;
-    return this.update((p) => {
-      p.base = create(TemplateBaseSchema, { source: { case: "templateId", value: id } });
-    });
+    return this.withBase({ case: "templateId", value: id });
   }
 
   /** Base on a parent snapshot. */
   fromSnapshot(snapshot: string | { id: string }): TemplateSpec {
     const id = typeof snapshot === "string" ? snapshot.trim() : snapshot.id;
-    return this.update((p) => {
-      p.base = create(TemplateBaseSchema, { source: { case: "snapshotId", value: id } });
-    });
+    return this.withBase({ case: "snapshotId", value: id });
   }
 
   /** Backend-fetched Git build context; the .git directory is retained unless ignored. */
@@ -708,13 +753,19 @@ export class TemplateSpec {
 
   /** Best-effort local field/message violations; server validation remains authoritative. */
   validate(): TemplateSpecViolation[] {
-    const v: TemplateSpecViolation[] = [];
-    const p = this.proto;
+    return this.violations(this.proto);
+  }
 
-    if (p.specVersion !== TEMPLATE_SPEC_VERSION && p.specVersion !== TEMPLATE_SPEC_VERSION_LUXOR) {
+  private violations(p: ProtoTemplateBuildSpec): TemplateSpecViolation[] {
+    const v: TemplateSpecViolation[] = [];
+
+    if (p.specVersion.trim() === "") {
+      v.push({ field: "specVersion", message: "specVersion is required" });
+    }
+    if (this.invalidBase) {
       v.push({
-        field: "specVersion",
-        message: `specVersion must be "${TEMPLATE_SPEC_VERSION}" or "${TEMPLATE_SPEC_VERSION_LUXOR}"`,
+        field: "base",
+        message: `Invalid sandbox base version. Valid options: '${BASE_IMAGE_V1}', '${BASE_IMAGE_V2}'`,
       });
     }
 
@@ -828,6 +879,15 @@ export class TemplateSpec {
   private update(mutate: (proto: ProtoTemplateBuildSpec) => void): TemplateSpec {
     const next = clone(TemplateBuildSpecSchema, this.proto);
     mutate(next);
+    const spec = TemplateSpec.fromProto(next);
+    spec.local = this.local;
+    spec.invalidBase = this.invalidBase;
+    return spec;
+  }
+
+  private withBase(source: ProtoTemplateBase["source"]): TemplateSpec {
+    const next = clone(TemplateBuildSpecSchema, this.proto);
+    next.base = create(TemplateBaseSchema, { source });
     const spec = TemplateSpec.fromProto(next);
     spec.local = this.local;
     return spec;

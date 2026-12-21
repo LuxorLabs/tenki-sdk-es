@@ -12,6 +12,9 @@ export interface ParityVectors {
   secret_file_paths: { name: string; path: string; valid: boolean }[];
   secret_file_names: { name: string; content: string; names: string[] | null }[];
   run_timeout_ms: { name: string; timeout_ns: number | null; want: number }[];
+  failed_preconditions: { message: string; error: "base_image_unavailable" | "invalid_state" }[];
+  template_spec_versions: { name: string; spec: string; valid: boolean }[];
+  create_bases: { from_base_image: string; valid: boolean }[];
 }
 
 export const parityVectors: ParityVectors = JSON.parse(

@@ -680,10 +680,8 @@ Templates are typed, immutable recipes built into private digest-addressed image
 ```typescript
 import { TemplateSpec } from "@luxorai/sandbox";
 
-const spec = new TemplateSpec()
-  .fromImage("sandbox-v2") // or .fromTemplate(parent) / .fromSnapshot(snapshot)
+const spec = new TemplateSpec() // or .fromTemplate(parent) / .fromSnapshot(snapshot)
   .withGitContext({ repo: "https://github.com/acme/node-api", ref: "main" })
-  .workdir("/home/tenki/app")
   .run("npm ci", { name: "Install dependencies" })
   .runtimeEnv({ NODE_ENV: "production" })
   .startArgs(["npm", "start"], {
@@ -711,6 +709,8 @@ const appSpec = new TemplateSpec()
 const context = await sandbox.uploadTemplateContext({ dir: "./services/api" });
 const reused = appSpec.withUploadedContext(context.sha256);
 ```
+
+`.fromBaseImage("v2")` writes `specVersion: sandbox.template.v1` on the `sandbox-v2` image, whose account is `sandbox` in `/home/sandbox`. Leave `workdir` unset to get the base's default checkout directory for a Git context. For a child of a template or snapshot, set `.specVersion(...)` to the parent's spec version, such as `TEMPLATE_SPEC_VERSION_SANDBOX` for a v2 parent.
 
 Build it, observing ordered log/progress events. Build secrets are explicit request-time values: they never land in the template, spec hash, provenance, or logs. Interrupting the observer (handler error, AbortSignal, Ctrl-C) stops watching only; cancelling the remote build is always explicit via `cancelTemplateBuild`.
 

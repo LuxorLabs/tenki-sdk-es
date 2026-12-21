@@ -105,6 +105,7 @@ describe("template builder workflow", () => {
 
   it("runs the filesystem workflow: spec -> template -> build -> image -> sandbox", async () => {
     const spec = new TemplateSpec()
+      .fromBaseImage("v1")
       .withGitContext({ repo: "https://github.com/acme/node-api", ref: "main" })
       .workdir("/home/tenki/app")
       .run("npm ci")

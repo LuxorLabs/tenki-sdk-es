@@ -2,27 +2,19 @@ import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import { InvalidTemplateSpecError } from "../src/errors.js";
-import { TEMPLATE_SPEC_VERSION, TEMPLATE_SPEC_VERSION_LUXOR, TemplateSpec } from "../src/template-spec.js";
+import {
+  BASE_IMAGE_V2,
+  TEMPLATE_SPEC_VERSION,
+  TEMPLATE_SPEC_VERSION_LUXOR,
+  TEMPLATE_SPEC_VERSION_SANDBOX,
+  TemplateSpec,
+  type SandboxBaseImageVersion,
+} from "../src/template-spec.js";
 import { parityVectors } from "./parity-vectors.js";
 
 describe("TemplateSpec", () => {
   it("defaults to the sandbox base image and v1 spec version", () => {
-    const json = new TemplateSpec().toJSON() as Record<string, unknown>;
-    expect(json).toEqual({
-      specVersion: "tenki.template.v1",
-      base: { image: "sandbox" },
-    });
-  });
-
-  it("is immutable: fluent methods return new specs", () => {
-    const base = new TemplateSpec().workdir("/home/tenki/app");
-    const withStep = base.run("npm ci");
-    const withImage = base.fromImage("sandbox-v2");
-
-    expect((base.toJSON() as { steps?: unknown }).steps).toBeUndefined();
-    expect((withStep.toJSON() as { steps: unknown[] }).steps).toHaveLength(1);
-    expect((base.toJSON() as { base: unknown }).base).toEqual({ image: "sandbox" });
-    expect((withImage.toJSON() as { base: unknown }).base).toEqual({ image: "sandbox-v2" });
+    expect(new TemplateSpec().toJSON()).toEqual({ specVersion: "tenki.template.v1", base: { image: "sandbox" } });
   });
 
   it("does not expose a local hash", () => {
@@ -33,6 +25,7 @@ describe("TemplateSpec", () => {
 
   it("emits the canonical filesystem example", () => {
     const spec = new TemplateSpec()
+      .fromBaseImage("v1")
       .workdir("/home/tenki/app")
       .withGitContext({
         repo: "https://github.com/acme/app",
@@ -201,17 +194,6 @@ describe("TemplateSpec", () => {
     expect(spec.validate()).toEqual([]);
   });
 
-  it("selects parent template and snapshot bases from resource objects or ids", () => {
-    const templateId = "01900000-0000-7000-8000-000000000001";
-    const snapshotId = "01900000-0000-7000-8000-000000000002";
-    expect((new TemplateSpec().fromTemplate({ id: templateId }).toJSON() as { base: unknown }).base).toEqual({
-      templateId,
-    });
-    expect((new TemplateSpec().fromSnapshot(snapshotId).toJSON() as { base: unknown }).base).toEqual({
-      snapshotId,
-    });
-  });
-
   it("compiles package helpers into steps", () => {
     const spec = new TemplateSpec()
       .apt(["curl", "jq"])
@@ -242,7 +224,7 @@ describe("TemplateSpec", () => {
 
   it("round-trips through strict JSON", () => {
     const spec = new TemplateSpec()
-      .fromImage("sandbox-v2")
+      .fromBaseImage(BASE_IMAGE_V2)
       .withGitContext({ repo: "https://github.com/acme/node-api", ref: "main" })
       .run("npm ci", { name: "Install dependencies" })
       .runtimeEnv({ NODE_ENV: "production" })
@@ -321,226 +303,203 @@ describe("TemplateSpec", () => {
   });
 
   describe("validate", () => {
-    it("flags unsupported spec versions from JSON", () => {
-      const spec = TemplateSpec.fromJSON({ specVersion: "acme.template.v9", base: { image: "sandbox" } });
-      expect(spec.validate()).toEqual([
-        { field: "specVersion", message: 'specVersion must be "tenki.template.v1" or "luxor.template.v1"' },
-      ]);
+    it.each(parityVectors.template_spec_versions)("$name", ({ spec, valid }) => {
+      const loaded = TemplateSpec.fromJSON(spec);
+      expect(loaded.validate().length === 0).toBe(valid);
+      expect(loaded.toJSON()).toEqual(JSON.parse(spec));
     });
 
-    it("accepts both supported spec versions while the builder still emits tenki", () => {
-      for (const specVersion of [TEMPLATE_SPEC_VERSION, TEMPLATE_SPEC_VERSION_LUXOR]) {
-        const spec = TemplateSpec.fromJSON({ specVersion, base: { image: "sandbox" } });
-        expect(spec.validate()).toEqual([]);
-        expect(spec.toProto().specVersion).toBe(specVersion);
-      }
-      expect(new TemplateSpec().toProto().specVersion).toBe(TEMPLATE_SPEC_VERSION);
-    });
-
-    it("requires a base source", () => {
-      const spec = TemplateSpec.fromJSON({ specVersion: "tenki.template.v1" });
-      expect(spec.validate()).toContainEqual({ field: "base", message: "exactly one base source is required" });
-    });
-
-    it("rejects empty base images and malformed parent ids", () => {
-      expect(new TemplateSpec().fromImage(" ").validate()).toContainEqual({
-        field: "base.image",
-        message: "image must not be empty",
-      });
-      expect(new TemplateSpec().fromTemplate("not-a-uuid").validate()).toContainEqual({
-        field: "base.templateId",
-        message: "template_id must be a UUID",
-      });
-      expect(new TemplateSpec().fromSnapshot("not-a-uuid").validate()).toContainEqual({
-        field: "base.snapshotId",
-        message: "snapshot_id must be a UUID",
-      });
-    });
-
-    it("requires absolute workdirs", () => {
-      expect(new TemplateSpec().workdir("relative/path").validate()).toContainEqual({
-        field: "workdir",
-        message: "workdir must be an absolute path",
-      });
-    });
-
-    it("accepts copy steps without a Git context", () => {
-      expect(new TemplateSpec().copy("ops/a.conf", "/etc/a.conf").validate()).toEqual([]);
-    });
-
-    it("requires a Git or uploaded context source", () => {
-      const spec = TemplateSpec.fromJSON({ specVersion: "tenki.template.v1", base: { image: "sandbox" }, context: {} });
-      expect(spec.validate()).toContainEqual({
-        field: "context.source",
-        message: "a Git or uploaded context source is required",
-      });
-    });
-
-    it("keeps copy sources context-relative", () => {
-      const spec = new TemplateSpec().withGitContext({ repo: "https://github.com/acme/app", ref: "main" });
-      expect(spec.copy("/abs/path", "/etc/a.conf").validate()).toContainEqual({
-        field: "steps[0].copy.src",
-        message: "src must be context-relative and cannot traverse above context",
-      });
-      expect(spec.copy("../escape", "/etc/a.conf").validate()).toContainEqual({
-        field: "steps[0].copy.src",
-        message: "src must be context-relative and cannot traverse above context",
-      });
-      expect(spec.copy("ops/a.conf", "etc/a.conf").validate()).toContainEqual({
-        field: "steps[0].copy.dest",
-        message: "dest must be an absolute path",
-      });
-    });
-
-    it("requires exactly one of command or argv for run steps", () => {
-      const spec = TemplateSpec.fromJSON({
-        specVersion: "tenki.template.v1",
-        base: { image: "sandbox" },
-        steps: [{ run: { command: "npm ci", argv: ["npm", "ci"] } }, { run: {} }],
-      });
-      expect(spec.validate()).toContainEqual({
-        field: "steps[0].run",
-        message: "exactly one of command or argv is required",
-      });
-      expect(spec.validate()).toContainEqual({
-        field: "steps[1].run",
-        message: "exactly one of command or argv is required",
-      });
-    });
-
-    it("rejects empty package lists", () => {
-      expect(new TemplateSpec().apt([]).validate()).toContainEqual({
-        field: "steps[0].apt.packages",
-        message: "at least one package is required",
-      });
-    });
-
-    it("requires absolute paths for file operations", () => {
-      const spec = new TemplateSpec().mkdir("relative").remove("also/relative");
-      expect(spec.validate()).toContainEqual({
-        field: "steps[0].mkdir.path",
-        message: "path must be an absolute path",
-      });
-      expect(spec.validate()).toContainEqual({
-        field: "steps[1].remove.path",
-        message: "path must be an absolute path",
-      });
-    });
-
-    it("requires ready_when for build runtime", () => {
-      const spec = new TemplateSpec().start("npm run dev", { runAt: "build" });
-      expect(spec.validate()).toContainEqual({
-        field: "runtime.readyWhen",
-        message: "build runtime requires ready_when",
-      });
-    });
-
-    it("restricts snapshot_mode to build runtime", () => {
-      const spec = new TemplateSpec().start("npm run dev", { runAt: "boot", snapshotMode: "memory" });
-      expect(spec.validate()).toContainEqual({
-        field: "runtime.snapshotMode",
-        message: "snapshot_mode is only valid for build runtime",
-      });
-    });
-
-    it("requires a runtime entrypoint when runtime is configured", () => {
-      const spec = new TemplateSpec().runtimeEnv({ NODE_ENV: "production" });
-      expect(spec.validate()).toContainEqual({
-        field: "runtime",
-        message: "exactly one runtime entrypoint is required",
-      });
-    });
-
-    it("restricts HTTP readiness checks to localhost", () => {
-      const spec = new TemplateSpec().start("npm run dev", {
-        runAt: "build",
-        readyWhen: [{ http: "https://example.com/health" }],
-      });
-      expect(spec.validate()).toContainEqual({
-        field: "runtime.readyWhen.checks[0].http.url",
-        message: "url must target localhost over http(s)",
-      });
-    });
-
-    it("bounds readiness ports and timeouts", () => {
-      const spec = new TemplateSpec().start("npm run dev", {
-        runAt: "build",
-        readyWhen: { timeoutSeconds: 0, checks: [{ port: 0 }] },
-      });
-      expect(spec.validate()).toContainEqual({
-        field: "runtime.readyWhen.timeoutSeconds",
-        message: "timeout_seconds must be between 1 and 86400",
-      });
-      expect(spec.validate()).toContainEqual({
-        field: "runtime.readyWhen.checks[0].port",
-        message: "port must be between 1 and 65535",
-      });
-    });
-
-    it("keeps process-compose paths workdir-relative", () => {
-      const spec = new TemplateSpec().processCompose("/abs/process-compose.yaml", {
-        envFiles: ["../escape.env"],
-      });
-      expect(spec.validate()).toContainEqual({
-        field: "runtime.processCompose.configPath",
-        message: "config_path must be workdir-relative and cannot traverse above it",
-      });
-      expect(spec.validate()).toContainEqual({
-        field: "runtime.processCompose.envFiles[0]",
-        message: "env_files must be workdir-relative and cannot traverse above it",
-      });
-    });
-
-    it("mirrors resource, timeout, mode, and runtime workdir bounds", () => {
-      const violations = new TemplateSpec()
-        .run("npm ci", { timeoutSeconds: 86401 })
-        .writeFile("/tmp/file", "x", { mode: 4096 })
-        .mkdir("/tmp/dir", { mode: 4096 })
-        .start("npm start", { workdir: "relative" })
-        .resources({ cpuCores: 129, memoryMb: 513 })
-        .validate();
-
-      expect(violations).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ field: "steps[0].run.timeoutSeconds" }),
-          expect.objectContaining({ field: "steps[1].writeFile.mode" }),
-          expect.objectContaining({ field: "steps[2].mkdir.mode" }),
-          expect.objectContaining({ field: "runtime.start.workdir" }),
-          expect.objectContaining({ field: "resources.cpuCores" }),
-          expect.objectContaining({ field: "resources.memoryMb" }),
-        ]),
-      );
-    });
-
-    it("rejects duplicate and option-shaped package names", () => {
-      const violations = new TemplateSpec().npm(["typescript", "typescript", "--ignore-scripts"]).validate();
-      expect(violations).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ field: "steps[0].npm.packages", message: "packages must be unique" }),
-          expect.objectContaining({ field: "steps[0].npm.packages[2]" }),
-        ]),
-      );
-    });
-
-    it("validates readiness status codes and exec timeouts", () => {
-      const violations = new TemplateSpec()
-        .start("npm start", {
-          readyWhen: [
-            { http: { url: "http://localhost:3000", successStatusCodes: [99, 200, 200] } },
-            { exec: { command: "true", timeoutSeconds: 301 } },
-          ],
-        })
-        .validate();
-      expect(violations).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            field: "runtime.readyWhen.checks[0].http.successStatusCodes",
-            message: "status codes must be unique",
+    it.each([
+      { name: "When_the_spec_is_the_default_then_should_pass", spec: () => new TemplateSpec(), want: [] },
+      {
+        name: "When_base_is_unknown_then_should_report_a_base_violation",
+        spec: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion),
+        want: [{ field: "base", message: "Invalid sandbox base version. Valid options: 'v1', 'v2'" }],
+      },
+      {
+        name: "When_the_base_image_is_empty_then_should_reject_it",
+        spec: () => new TemplateSpec().fromImage(" "),
+        want: [{ field: "base.image", message: "image must not be empty" }],
+      },
+      {
+        name: "When_the_parent_template_is_not_a_uuid_then_should_reject_it",
+        spec: () => new TemplateSpec().fromTemplate("not-a-uuid"),
+        want: [{ field: "base.templateId", message: "template_id must be a UUID" }],
+      },
+      {
+        name: "When_the_parent_snapshot_is_not_a_uuid_then_should_reject_it",
+        spec: () => new TemplateSpec().fromSnapshot("not-a-uuid"),
+        want: [{ field: "base.snapshotId", message: "snapshot_id must be a UUID" }],
+      },
+      {
+        name: "When_the_workdir_is_relative_then_should_require_an_absolute_path",
+        spec: () => new TemplateSpec().workdir("relative/path"),
+        want: [{ field: "workdir", message: "workdir must be an absolute path" }],
+      },
+      {
+        name: "When_a_copy_step_has_no_git_context_then_should_read_the_local_directory",
+        spec: () => new TemplateSpec().copy("ops/a.conf", "/etc/a.conf"),
+        want: [],
+      },
+      {
+        name: "When_the_context_has_no_source_then_should_require_one",
+        spec: () =>
+          TemplateSpec.fromJSON({ specVersion: "tenki.template.v1", base: { image: "sandbox" }, context: {} }),
+        want: [{ field: "context.source", message: "a Git or uploaded context source is required" }],
+      },
+      {
+        name: "When_a_copy_source_is_absolute_then_should_require_it_context_relative",
+        spec: () =>
+          new TemplateSpec()
+            .withGitContext({ repo: "https://github.com/acme/app", ref: "main" })
+            .copy("/abs/path", "/etc/a.conf"),
+        want: [
+          { field: "steps[0].copy.src", message: "src must be context-relative and cannot traverse above context" },
+        ],
+      },
+      {
+        name: "When_a_copy_source_escapes_the_context_then_should_reject_it",
+        spec: () =>
+          new TemplateSpec()
+            .withGitContext({ repo: "https://github.com/acme/app", ref: "main" })
+            .copy("../escape", "/etc/a.conf"),
+        want: [
+          { field: "steps[0].copy.src", message: "src must be context-relative and cannot traverse above context" },
+        ],
+      },
+      {
+        name: "When_a_copy_destination_is_relative_then_should_require_an_absolute_path",
+        spec: () =>
+          new TemplateSpec()
+            .withGitContext({ repo: "https://github.com/acme/app", ref: "main" })
+            .copy("ops/a.conf", "etc/a.conf"),
+        want: [{ field: "steps[0].copy.dest", message: "dest must be an absolute path" }],
+      },
+      {
+        name: "When_run_steps_set_both_or_neither_of_command_and_argv_then_should_reject_them",
+        spec: () =>
+          TemplateSpec.fromJSON({
+            specVersion: "tenki.template.v1",
+            base: { image: "sandbox" },
+            steps: [{ run: { command: "npm ci", argv: ["npm", "ci"] } }, { run: {} }],
           }),
-          expect.objectContaining({ field: "runtime.readyWhen.checks[0].http.successStatusCodes[0]" }),
-          expect.objectContaining({ field: "runtime.readyWhen.checks[1].exec.timeoutSeconds" }),
-        ]),
-      );
+        want: [
+          { field: "steps[0].run", message: "exactly one of command or argv is required" },
+          { field: "steps[1].run", message: "exactly one of command or argv is required" },
+        ],
+      },
+      {
+        name: "When_a_package_list_is_empty_then_should_require_a_package",
+        spec: () => new TemplateSpec().apt([]),
+        want: [{ field: "steps[0].apt.packages", message: "at least one package is required" }],
+      },
+      {
+        name: "When_file_operation_paths_are_relative_then_should_require_absolute_paths",
+        spec: () => new TemplateSpec().mkdir("relative").remove("also/relative"),
+        want: [
+          { field: "steps[0].mkdir.path", message: "path must be an absolute path" },
+          { field: "steps[1].remove.path", message: "path must be an absolute path" },
+        ],
+      },
+      {
+        name: "When_a_build_runtime_has_no_ready_when_then_should_require_it",
+        spec: () => new TemplateSpec().start("npm run dev", { runAt: "build" }),
+        want: [{ field: "runtime.readyWhen", message: "build runtime requires ready_when" }],
+      },
+      {
+        name: "When_a_boot_runtime_sets_a_snapshot_mode_then_should_reject_it",
+        spec: () => new TemplateSpec().start("npm run dev", { runAt: "boot", snapshotMode: "memory" }),
+        want: [{ field: "runtime.snapshotMode", message: "snapshot_mode is only valid for build runtime" }],
+      },
+      {
+        name: "When_a_runtime_has_no_entrypoint_then_should_require_one",
+        spec: () => new TemplateSpec().runtimeEnv({ NODE_ENV: "production" }),
+        want: [{ field: "runtime", message: "exactly one runtime entrypoint is required" }],
+      },
+      {
+        name: "When_an_http_check_targets_another_host_then_should_require_localhost",
+        spec: () =>
+          new TemplateSpec().start("npm run dev", {
+            runAt: "build",
+            readyWhen: [{ http: "https://example.com/health" }],
+          }),
+        want: [{ field: "runtime.readyWhen.checks[0].http.url", message: "url must target localhost over http(s)" }],
+      },
+      {
+        name: "When_readiness_ports_and_timeouts_are_out_of_range_then_should_bound_them",
+        spec: () =>
+          new TemplateSpec().start("npm run dev", {
+            runAt: "build",
+            readyWhen: { timeoutSeconds: 0, checks: [{ port: 0 }] },
+          }),
+        want: [
+          { field: "runtime.readyWhen.timeoutSeconds", message: "timeout_seconds must be between 1 and 86400" },
+          { field: "runtime.readyWhen.checks[0].port", message: "port must be between 1 and 65535" },
+        ],
+      },
+      {
+        name: "When_process_compose_paths_escape_the_workdir_then_should_reject_them",
+        spec: () => new TemplateSpec().processCompose("/abs/process-compose.yaml", { envFiles: ["../escape.env"] }),
+        want: [
+          {
+            field: "runtime.processCompose.configPath",
+            message: "config_path must be workdir-relative and cannot traverse above it",
+          },
+          {
+            field: "runtime.processCompose.envFiles[0]",
+            message: "env_files must be workdir-relative and cannot traverse above it",
+          },
+        ],
+      },
+      {
+        name: "When_resources_timeouts_modes_and_runtime_workdir_exceed_bounds_then_should_report_each",
+        spec: () =>
+          new TemplateSpec()
+            .run("npm ci", { timeoutSeconds: 86401 })
+            .writeFile("/tmp/file", "x", { mode: 4096 })
+            .mkdir("/tmp/dir", { mode: 4096 })
+            .start("npm start", { workdir: "relative" })
+            .resources({ cpuCores: 129, memoryMb: 513 }),
+        want: [
+          { field: "steps[0].run.timeoutSeconds", message: "timeout_seconds must be between 0 and 86400" },
+          { field: "steps[1].writeFile.mode", message: "mode must be between 0 and 4095" },
+          { field: "steps[2].mkdir.mode", message: "mode must be between 0 and 4095" },
+          { field: "runtime.start.workdir", message: "workdir must be an absolute path" },
+          { field: "resources.cpuCores", message: "cpu_cores must be between 0 and 128" },
+          { field: "resources.memoryMb", message: "memory_mb must be 0 or an even value between 512 and 524288" },
+        ],
+      },
+      {
+        name: "When_package_names_are_duplicated_or_option_shaped_then_should_reject_them",
+        spec: () => new TemplateSpec().npm(["typescript", "typescript", "--ignore-scripts"]),
+        want: [
+          { field: "steps[0].npm.packages", message: "packages must be unique" },
+          { field: "steps[0].npm.packages[2]", message: "package name must be non-empty and cannot start with -" },
+        ],
+      },
+      {
+        name: "When_readiness_status_codes_and_exec_timeouts_are_invalid_then_should_report_each",
+        spec: () =>
+          new TemplateSpec().start("npm start", {
+            readyWhen: [
+              { http: { url: "http://localhost:3000", successStatusCodes: [99, 200, 200] } },
+              { exec: { command: "true", timeoutSeconds: 301 } },
+            ],
+          }),
+        want: [
+          { field: "runtime.readyWhen.checks[0].http.successStatusCodes", message: "status codes must be unique" },
+          {
+            field: "runtime.readyWhen.checks[0].http.successStatusCodes[0]",
+            message: "status code must be between 100 and 599",
+          },
+          {
+            field: "runtime.readyWhen.checks[1].exec.timeoutSeconds",
+            message: "timeout_seconds must be between 0 and 300",
+          },
+        ],
+      },
+    ])("$name", ({ spec, want }) => {
+      expect(spec().validate()).toEqual(want);
     });
   });
 });
@@ -651,5 +610,237 @@ describe("TemplateSpec user", () => {
         .validate()
         .map((violation) => violation.field),
     ).toContain("user");
+  });
+});
+
+describe("TemplateSpec.fromBaseImage", () => {
+  const spec = (specVersion: string, image: string, workdir = "") => ({
+    specVersion,
+    base: { image },
+    ...(workdir ? { workdir } : {}),
+  });
+  it.each([
+    {
+      name: "When_base_is_v1_then_should_build_the_v1_spec_on_sandbox",
+      build: () => new TemplateSpec().fromBaseImage("v2").fromBaseImage("v1"),
+      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox"), invalidBase: false },
+    },
+    {
+      name: "When_base_is_v2_then_should_build_the_sandbox_spec_on_sandbox_v2",
+      build: () => new TemplateSpec().workdir("/srv/app").fromBaseImage(" v2 " as SandboxBaseImageVersion),
+      want: { spec: spec(TEMPLATE_SPEC_VERSION_SANDBOX, "sandbox-v2", "/srv/app"), invalidBase: false },
+    },
+    {
+      name: "When_base_is_unknown_then_should_keep_the_spec_and_mark_the_base_invalid",
+      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion),
+      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox"), invalidBase: true },
+    },
+    {
+      name: "When_base_is_blank_then_should_mark_the_base_invalid",
+      build: () => new TemplateSpec().fromBaseImage(" " as SandboxBaseImageVersion),
+      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox"), invalidBase: true },
+    },
+    {
+      name: "When_base_is_not_a_string_then_should_mark_the_base_invalid",
+      build: () => new TemplateSpec().fromBaseImage(undefined as unknown as SandboxBaseImageVersion),
+      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox"), invalidBase: true },
+    },
+    {
+      name: "When_an_unknown_base_is_followed_by_a_blank_base_then_should_stay_invalid",
+      build: () =>
+        new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).fromBaseImage("" as SandboxBaseImageVersion),
+      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox"), invalidBase: true },
+    },
+    {
+      name: "When_an_unknown_base_is_followed_by_other_settings_then_should_stay_invalid",
+      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).workdir("/srv/app"),
+      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox", "/srv/app"), invalidBase: true },
+    },
+    {
+      name: "When_an_unknown_base_is_replaced_by_an_image_then_should_clear_the_mark",
+      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).fromImage("acme/app:latest"),
+      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { image: "acme/app:latest" } }, invalidBase: false },
+    },
+  ])("$name", ({ build, want }) => {
+    const built = build();
+
+    expect({ spec: built.toJSON(), invalidBase: built.validate().some((v) => v.field === "base") }).toEqual(want);
+  });
+});
+
+describe("TemplateSpec.fromImage", () => {
+  it.each([
+    {
+      name: "When_an_image_is_set_then_should_use_it_trimmed",
+      build: () => new TemplateSpec().fromImage(" acme/app:latest "),
+      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { image: "acme/app:latest" } }, invalidBase: false },
+    },
+    {
+      name: "When_an_unknown_base_is_replaced_by_an_image_then_should_clear_the_mark",
+      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).fromImage("acme/app:latest"),
+      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { image: "acme/app:latest" } }, invalidBase: false },
+    },
+  ])("$name", ({ build, want }) => {
+    const built = build();
+
+    expect({ spec: built.toJSON(), invalidBase: built.validate().some((v) => v.field === "base") }).toEqual(want);
+  });
+});
+
+describe("TemplateSpec.fromTemplate", () => {
+  const templateId = "01900000-0000-7000-8000-000000000001";
+  it.each([
+    {
+      name: "When_a_parent_template_id_is_set_then_should_use_it_trimmed",
+      build: () => new TemplateSpec().fromTemplate(` ${templateId} `),
+      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { templateId } }, invalidBase: false },
+    },
+    {
+      name: "When_a_parent_template_object_is_set_then_should_use_its_id",
+      build: () => new TemplateSpec().fromTemplate({ id: templateId }),
+      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { templateId } }, invalidBase: false },
+    },
+    {
+      name: "When_an_unknown_base_is_replaced_by_a_template_then_should_clear_the_mark",
+      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).fromTemplate(templateId),
+      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { templateId } }, invalidBase: false },
+    },
+  ])("$name", ({ build, want }) => {
+    const built = build();
+
+    expect({ spec: built.toJSON(), invalidBase: built.validate().some((v) => v.field === "base") }).toEqual(want);
+  });
+});
+
+describe("TemplateSpec.fromSnapshot", () => {
+  const snapshotId = "01900000-0000-7000-8000-000000000002";
+  it.each([
+    {
+      name: "When_a_parent_snapshot_id_is_set_then_should_use_it_trimmed",
+      build: () => new TemplateSpec().fromSnapshot(` ${snapshotId} `),
+      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { snapshotId } }, invalidBase: false },
+    },
+    {
+      name: "When_a_parent_snapshot_object_is_set_then_should_use_its_id",
+      build: () => new TemplateSpec().fromSnapshot({ id: snapshotId }),
+      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { snapshotId } }, invalidBase: false },
+    },
+    {
+      name: "When_an_unknown_base_is_replaced_by_a_snapshot_then_should_clear_the_mark",
+      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).fromSnapshot(snapshotId),
+      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { snapshotId } }, invalidBase: false },
+    },
+  ])("$name", ({ build, want }) => {
+    const built = build();
+
+    expect({ spec: built.toJSON(), invalidBase: built.validate().some((v) => v.field === "base") }).toEqual(want);
+  });
+});
+
+describe("TemplateSpec.update", () => {
+  const base = new TemplateSpec().workdir("/home/tenki/app");
+  it.each([
+    {
+      name: "When_a_spec_is_branched_then_should_leave_the_original_unchanged",
+      build: () => {
+        base.run("npm ci");
+        base.fromImage("acme/app:latest");
+        return base;
+      },
+      want: { specVersion: TEMPLATE_SPEC_VERSION, base: { image: "sandbox" }, workdir: "/home/tenki/app" },
+    },
+    {
+      name: "When_a_branch_adds_a_step_then_should_carry_only_its_own_step",
+      build: () => base.run("npm ci"),
+      want: {
+        specVersion: TEMPLATE_SPEC_VERSION,
+        base: { image: "sandbox" },
+        workdir: "/home/tenki/app",
+        steps: [{ run: { command: "npm ci" } }],
+      },
+    },
+  ])("$name", ({ build, want }) => {
+    expect(build().toJSON()).toEqual(want);
+  });
+});
+
+describe("TemplateSpec.specVersion", () => {
+  const parentId = "8d995c1c-8e24-4b3a-a8ab-a00316357385";
+  it.each([
+    {
+      name: "When_a_v2_parent_template_sets_the_sandbox_spec_then_should_keep_the_parent",
+      build: () => new TemplateSpec().fromTemplate(parentId).specVersion(" sandbox.template.v1 "),
+      want: { specVersion: TEMPLATE_SPEC_VERSION_SANDBOX, base: { templateId: parentId } },
+    },
+    {
+      name: "When_the_default_spec_is_set_then_should_keep_the_v2_base",
+      build: () => new TemplateSpec().fromBaseImage("v2").specVersion(TEMPLATE_SPEC_VERSION),
+      want: { specVersion: TEMPLATE_SPEC_VERSION, base: { image: "sandbox-v2" } },
+    },
+  ])("$name", ({ build, want }) => {
+    expect(build().toJSON()).toEqual(want);
+  });
+});
+
+describe("TemplateSpec.fromBaseImage properties", () => {
+  it("When_any_padded_valid_base_is_chosen_then_should_validate", () => {
+    fc.assert(
+      fc.property(fc.constantFrom("v1", "v2"), fc.stringMatching(/^[ \t]{0,3}$/), (base, padding) => {
+        expect(
+          new TemplateSpec().fromBaseImage(`${padding}${base}${padding}` as SandboxBaseImageVersion).validate(),
+        ).toEqual([]);
+      }),
+    );
+  });
+
+  it("When_any_other_base_is_chosen_then_should_mark_it_until_a_new_base_replaces_it", () => {
+    fc.assert(
+      fc.property(
+        fc.string().filter((base) => !["v1", "v2"].includes(base.trim())),
+        (base) => {
+          const marked = new TemplateSpec().fromBaseImage(base as SandboxBaseImageVersion);
+          expect(marked.validate().map((v) => v.field)).toEqual(["base"]);
+          expect(marked.fromImage("acme/app:latest").validate()).toEqual([]);
+        },
+      ),
+    );
+  });
+
+  it("When_any_image_and_spec_version_are_set_then_should_leave_the_pair_to_the_server", () => {
+    fc.assert(
+      fc.property(
+        fc.stringMatching(/^[a-z][a-z0-9.]{0,15}\.v[0-9]$/),
+        fc.stringMatching(/^[a-z0-9-]{1,10}(\/[a-z0-9-]{1,10})?(:[a-z0-9.]{1,5})?$/),
+        (version, image) => {
+          expect(new TemplateSpec().fromImage(image).specVersion(version).validate()).toEqual([]);
+        },
+      ),
+    );
+  });
+});
+
+describe("TemplateSpec.toDirectRuntimeProto", () => {
+  const start = { case: "start", value: expect.objectContaining({ command: "npm start" }) };
+  it.each([
+    {
+      name: "When_the_spec_keeps_the_default_base_then_should_return_the_runtime",
+      spec: () => new TemplateSpec().start("npm start"),
+    },
+    {
+      name: "When_the_spec_has_no_base_then_should_return_the_runtime",
+      spec: () => TemplateSpec.fromJSON({ runtime: { start: { command: "npm start" } } }),
+    },
+    {
+      name: "When_the_base_has_no_source_then_should_return_the_runtime",
+      spec: () => TemplateSpec.fromJSON({ base: {}, runtime: { start: { command: "npm start" } } }),
+    },
+  ])("$name", ({ spec }) => {
+    expect(spec().toDirectRuntimeProto().entrypoint).toEqual(start);
+  });
+
+  it("When_the_spec_sets_another_base_then_should_point_to_fromBaseImage", () => {
+    expect(() => new TemplateSpec().fromBaseImage("v2").start("npm start").toDirectRuntimeProto()).toThrow(
+      "directRuntime accepts runtime settings only; configure the launch image, base (fromBaseImage) and resources on create",
+    );
   });
 });

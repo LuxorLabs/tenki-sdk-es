@@ -5,7 +5,7 @@ import type { RegistryImageKind, RegistrySortBy, RegistryVisibility } from "./re
 import type { RuntimeSecretFile } from "./secret-files.js";
 import type { StorageMountConfig } from "./storage.js";
 import type { TailnetAttachmentOptions } from "./tailnet.js";
-import type { TemplateSpec } from "./template-spec.js";
+import type { SandboxBaseImageVersion, TemplateSpec } from "./template-spec.js";
 import type { Template, TemplateBuildEvent, TemplateImageRef } from "./template.js";
 import type { WarningHandler } from "./warning.js";
 
@@ -108,6 +108,8 @@ export interface CreateOptions {
   snapshotId?: string;
   /** Execute the current typed template spec directly without publishing an image. */
   fromTemplateSpec?: string | Template;
+  /** Boot from a base such as "v2", exclusive with image, snapshotId and fromTemplateSpec. */
+  fromBaseImage?: SandboxBaseImageVersion | (string & {});
   /** Non-secret environment used only during template checkout/setup. */
   setupEnv?: Record<string, string>;
   /** Secret environment used only during template checkout/setup. */

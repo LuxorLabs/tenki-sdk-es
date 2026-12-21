@@ -328,6 +328,8 @@ export class Session implements SessionHandle, AsyncDisposable {
   runtimeState: RuntimeState;
   guestControlDenied: boolean;
   zeroDataRetention: boolean;
+  /** Base image the rootfs descends from, such as "sandbox" or "sandbox-v2". */
+  baseImageId: string;
   private runtimeSecretsPresent: boolean;
   get hasRuntimeSecrets(): boolean {
     return this.runtimeSecretsPresent;
@@ -425,6 +427,7 @@ export class Session implements SessionHandle, AsyncDisposable {
     this.runtimeState = templateRuntimeStateFromProto(proto.runtimeState);
     this.guestControlDenied = proto.guestControlDenied ?? false;
     this.zeroDataRetention = proto.zeroDataRetention ?? false;
+    this.baseImageId = proto.baseImageId ?? "";
     this.runtimeSecretsPresent = proto.hasRuntimeSecrets;
     this.runtimeError = proto.runtimeError || undefined;
     this.sticky = proto.sticky;
@@ -480,6 +483,7 @@ export class Session implements SessionHandle, AsyncDisposable {
       runtimeState: this.runtimeState,
       guestControlDenied: this.guestControlDenied,
       zeroDataRetention: this.zeroDataRetention,
+      baseImageId: this.baseImageId,
       hasRuntimeSecrets: this.hasRuntimeSecrets,
       runtimeError: this.runtimeError,
       sticky: this.sticky,
@@ -790,6 +794,7 @@ export class Session implements SessionHandle, AsyncDisposable {
     this.runtimeState = templateRuntimeStateFromProto(proto.runtimeState);
     this.guestControlDenied = proto.guestControlDenied ?? false;
     this.zeroDataRetention = proto.zeroDataRetention ?? false;
+    this.baseImageId = proto.baseImageId ?? "";
     this.runtimeSecretsPresent = proto.hasRuntimeSecrets;
     this.runtimeError = proto.runtimeError || undefined;
     this.sticky = proto.sticky;

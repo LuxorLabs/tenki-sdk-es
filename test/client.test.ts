@@ -29,7 +29,9 @@ import {
 } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
 import { advancePageToken } from "../src/pagination.js";
 import { tailnetAttachmentToProto, TailnetAuthKey, tailnetStatusFromProto } from "../src/tailnet.js";
+import { TemplateSpec, type SandboxBaseImageVersion } from "../src/template-spec.js";
 import { SandboxWarningCodes } from "../src/warning.js";
+import { parityVectors } from "./parity-vectors.js";
 
 const connectMock = vi.hoisted(() => ({
   createClient: vi.fn(),
@@ -1123,5 +1125,81 @@ describe("typed tailnet exposure", () => {
     expect(() =>
       tailnetAttachmentToProto({ authKey: new TailnetAuthKey("sentinel"), exposedPorts: [{ port, protocol: "udp" }] }),
     ).toThrow("invalid tailnet exposed port");
+  });
+});
+
+describe("TenkiSandbox.create fromBaseImage", () => {
+  type Got = { baseImageVersion?: string; baseImageId?: string; json?: string; error?: string };
+  const created: Got = { baseImageId: "sandbox-v2", json: "sandbox-v2" };
+  const conflict = {
+    error: "fromBaseImage cannot be combined with image, containerImage, snapshotId, or fromTemplateSpec",
+  };
+  const cases: { name: string; options: Record<string, unknown>; want: Got }[] = [
+    { name: "When_base_is_omitted_then_should_leave_from_base_image_unset", options: {}, want: created },
+    {
+      name: "When_base_has_surrounding_space_then_should_send_it_trimmed",
+      options: { fromBaseImage: " v2 " },
+      want: { ...created, baseImageVersion: "v2" },
+    },
+    {
+      name: "When_base_is_not_a_string_then_should_reject",
+      options: { fromBaseImage: 2 },
+      want: { error: "Not a valid sandbox base version" },
+    },
+    {
+      name: "When_base_is_combined_with_an_image_then_should_reject",
+      options: { fromBaseImage: "v2", image: "acme/app:latest" },
+      want: conflict,
+    },
+    {
+      name: "When_base_is_combined_with_a_snapshot_then_should_reject",
+      options: { fromBaseImage: "v2", snapshotId: "snap-1" },
+      want: conflict,
+    },
+    {
+      name: "When_a_direct_runtime_has_an_unknown_base_then_should_reject",
+      options: { directRuntime: new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).start("npm start") },
+      want: { error: "invalid template spec: base: Invalid sandbox base version. Valid options: 'v1', 'v2'" },
+    },
+    {
+      name: "When_a_direct_runtime_sets_a_base_then_should_point_to_fromBaseImage",
+      options: { fromBaseImage: "v2", directRuntime: new TemplateSpec().fromBaseImage("v2").start("npm start") },
+      want: {
+        error:
+          "directRuntime accepts runtime settings only; configure the launch image, base (fromBaseImage) and resources on create",
+      },
+    },
+    {
+      name: "When_base_is_combined_with_a_template_spec_then_should_reject",
+      options: { fromBaseImage: "v1", fromTemplateSpec: "8d995c1c-8e24-4b3a-a8ab-a00316357385" },
+      want: conflict,
+    },
+    ...parityVectors.create_bases.map(({ from_base_image, valid }) => ({
+      name: `When_base_is_${from_base_image}_then_should_${valid ? "send_it" : "reject"}`,
+      options: { fromBaseImage: from_base_image },
+      want: valid ? { ...created, baseImageVersion: from_base_image } : { error: "Not a valid sandbox base version" },
+    })),
+  ];
+
+  it.each(cases)("$name", async ({ options, want }) => {
+    const createSession = vi.fn(async (_request: { baseImageVersion?: string }) =>
+      create(CreateSessionResponseSchema, {
+        session: create(SandboxSessionSchema, {
+          id: "session-1",
+          state: SessionState.RUNNING,
+          baseImageId: "sandbox-v2",
+        }),
+      }),
+    );
+    connectMock.createClient.mockReturnValue({ createSession });
+    const client = new TenkiSandbox({ authToken: "tk_test" });
+
+    const got: Got = await client.create({ waitReady: false, ...options }).then(
+      (session) => ({ baseImageId: session.baseImageId, json: session.toJSON().baseImageId }),
+      (err: Error) => ({ error: err.message }),
+    );
+    const baseImageVersion = createSession.mock.calls[0]?.[0].baseImageVersion;
+
+    expect(baseImageVersion === undefined ? got : { ...got, baseImageVersion }).toEqual(want);
   });
 });

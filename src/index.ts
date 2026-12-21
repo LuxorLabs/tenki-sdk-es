@@ -132,12 +132,20 @@ export type {
   TemplateResources,
   TemplateVisibility,
 } from "./template.js";
-export { TemplateSpec, TEMPLATE_SPEC_VERSION, TEMPLATE_SPEC_VERSION_LUXOR } from "./template-spec.js";
+export {
+  BASE_IMAGE_V1,
+  BASE_IMAGE_V2,
+  TemplateSpec,
+  TEMPLATE_SPEC_VERSION,
+  TEMPLATE_SPEC_VERSION_LUXOR,
+  TEMPLATE_SPEC_VERSION_SANDBOX,
+} from "./template-spec.js";
 export type { LocalContext, TemplateContextArchive } from "./template-context.js";
 export type {
   ContainerImageOptions,
   DockerfileOptions,
   GitContextOptions,
+  SandboxBaseImageVersion,
   TemplateMkdirOptions,
   TemplateProcessComposeOptions,
   TemplateReadyCheck,
@@ -209,6 +217,7 @@ export {
   FileNotFoundError,
   FileTooLargeError,
   InvalidStateError,
+  BaseImageUnavailableError,
   InvalidArgumentError,
   UnavailableError,
   CommandTimeoutError,

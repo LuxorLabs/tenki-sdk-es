@@ -1,9 +1,11 @@
 import { create } from "@bufbuild/protobuf";
+import { BinaryWriter, WireType } from "@bufbuild/protobuf/wire";
 import { Code, ConnectError } from "@connectrpc/connect";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
+  BaseImageUnavailableError,
   CapabilityUnavailableError,
   CapacityUnavailableError,
   CommandTimeoutError,
@@ -12,6 +14,7 @@ import {
   ContainerImageTooLargeError,
   ContainerImageUnsupportedError,
   DataPlaneNotReadyError,
+  errorInfoReason,
   FileNotFoundError,
   FileTooLargeError,
   GitOperationFailedError,
@@ -217,23 +220,6 @@ describe("mapError", () => {
       );
     });
 
-    it("maps a connection Tenki disabled to StorageConnectionDisabledError", () => {
-      const disabled = mapError(
-        connectErr(Code.FailedPrecondition, 'storage connection "Build cache" was disabled by Tenki; contact support'),
-      );
-      expect(disabled).toBeInstanceOf(StorageConnectionDisabledError);
-      expect(disabled).not.toBeInstanceOf(InvalidStateError);
-      expect(
-        mapError(
-          connectErr(
-            Code.FailedPrecondition,
-            'storage connection "Build cache" was disabled by Luxor; contact support',
-          ),
-        ),
-      ).toBeInstanceOf(StorageConnectionDisabledError);
-      expect(PublicStorageConnectionDisabledError).toBe(StorageConnectionDisabledError);
-    });
-
     it("maps NotFound with 'template build' to TemplateBuildNotFoundError", () => {
       expect(mapError(connectErr(Code.NotFound, "template build xyz not found"))).toBeInstanceOf(
         TemplateBuildNotFoundError,
@@ -311,68 +297,6 @@ describe("mapError", () => {
 
     it("maps ResourceExhausted default to QuotaExceededError", () => {
       expect(mapError(connectErr(Code.ResourceExhausted, "out of resources"))).toBeInstanceOf(QuotaExceededError);
-    });
-
-    it("prioritizes session termination over Git failure hints", () => {
-      expect(
-        mapError(
-          connectErr(
-            Code.FailedPrecondition,
-            "git clone failed (exit_code=128); TLS session terminated Permission denied",
-          ),
-        ),
-      ).toBeInstanceOf(SessionTerminatedError);
-    });
-
-    it("maps FailedPrecondition with 'terminated'", () => {
-      expect(mapError(connectErr(Code.FailedPrecondition, "session terminated"))).toBeInstanceOf(
-        SessionTerminatedError,
-      );
-    });
-
-    it("maps FailedPrecondition with 'build in progress'", () => {
-      expect(mapError(connectErr(Code.FailedPrecondition, "template build already in progress"))).toBeInstanceOf(
-        TemplateBuildInProgressError,
-      );
-      expect(
-        mapError(connectErr(Code.FailedPrecondition, "template build already in progress; session terminated")),
-      ).toBeInstanceOf(TemplateBuildInProgressError);
-    });
-
-    it("maps FailedPrecondition with 'sync_pending'", () => {
-      expect(mapError(connectErr(Code.FailedPrecondition, "sync_pending"))).toBeInstanceOf(VolumeSyncPendingError);
-    });
-
-    it("maps FailedPrecondition with 'volume is attached'", () => {
-      expect(mapError(connectErr(Code.FailedPrecondition, "volume is attached"))).toBeInstanceOf(VolumeInUseError);
-    });
-
-    it("maps FailedPrecondition with 'inbound access is disabled'", () => {
-      expect(mapError(connectErr(Code.FailedPrecondition, "inbound access is disabled"))).toBeInstanceOf(
-        InboundDisabledError,
-      );
-    });
-
-    it("maps FailedPrecondition with 'ssh'", () => {
-      expect(mapError(connectErr(Code.FailedPrecondition, "ssh unavailable"))).toBeInstanceOf(SSHUnavailableError);
-    });
-
-    it("maps FailedPrecondition with snapshot not durable", () => {
-      expect(
-        mapError(connectErr(Code.FailedPrecondition, "snapshot not yet durable on a reachable host")),
-      ).toBeInstanceOf(SnapshotNotDurableError);
-    });
-
-    it("maps FailedPrecondition default to InvalidStateError", () => {
-      expect(mapError(connectErr(Code.FailedPrecondition, "some other precondition"))).toBeInstanceOf(
-        InvalidStateError,
-      );
-    });
-
-    it("maps unconfigured session metrics to InvalidStateError", () => {
-      expect(
-        mapError(connectErr(Code.FailedPrecondition, "sandbox session metrics are not configured")),
-      ).toBeInstanceOf(InvalidStateError);
     });
 
     it("maps a transient git failure to a retryable GitOperationFailedError", () => {
@@ -592,6 +516,96 @@ describe("mapError", () => {
   });
 });
 
+describe("mapError FailedPrecondition", () => {
+  const gitMessage =
+    "git clone failed (exit_code=128); check the repository, ref and access token: fatal: repository not found";
+  it.each([
+    {
+      name: "When_tenki_disabled_the_storage_connection_then_should_report_it_disabled",
+      message: 'storage connection "Build cache" was disabled by Tenki; contact support',
+      want: StorageConnectionDisabledError,
+    },
+    {
+      name: "When_luxor_disabled_the_storage_connection_then_should_report_it_disabled",
+      message: 'storage connection "Build cache" was disabled by Luxor; contact support',
+      want: StorageConnectionDisabledError,
+    },
+    {
+      name: "When_the_snapshot_is_not_durable_then_should_report_it",
+      message: "snapshot not yet durable on a reachable host",
+      want: SnapshotNotDurableError,
+    },
+    {
+      name: "When_a_template_build_is_in_progress_before_termination_then_should_report_the_build",
+      message: "template build already in progress; session terminated",
+      want: TemplateBuildInProgressError,
+    },
+    {
+      name: "When_a_template_build_is_in_progress_then_should_report_it",
+      message: "template build already in progress",
+      want: TemplateBuildInProgressError,
+    },
+    {
+      name: "When_the_session_terminated_then_should_report_it",
+      message: "session terminated",
+      want: SessionTerminatedError,
+    },
+    {
+      name: "When_a_session_terminates_during_git_then_should_report_termination",
+      message: "git clone failed (exit_code=128); TLS session terminated Permission denied",
+      want: SessionTerminatedError,
+    },
+    {
+      name: "When_git_fails_then_should_return_a_git_operation_error",
+      message: gitMessage,
+      want: GitOperationFailedError,
+    },
+    {
+      name: "When_a_volume_sync_is_pending_then_should_report_it",
+      message: "sync_pending",
+      want: VolumeSyncPendingError,
+    },
+    {
+      name: "When_a_volume_is_attached_then_should_report_it_in_use",
+      message: "volume is attached",
+      want: VolumeInUseError,
+    },
+    {
+      name: "When_inbound_access_is_disabled_then_should_report_it",
+      message: "inbound access is disabled",
+      want: InboundDisabledError,
+    },
+    { name: "When_ssh_is_unavailable_then_should_report_it", message: "ssh unavailable", want: SSHUnavailableError },
+    {
+      name: "When_the_precondition_is_unknown_then_should_report_invalid_state",
+      message: "some other precondition",
+      want: InvalidStateError,
+    },
+    {
+      name: "When_session_metrics_are_not_configured_then_should_report_invalid_state",
+      message: "sandbox session metrics are not configured",
+      want: InvalidStateError,
+    },
+    ...parityVectors.failed_preconditions.map(({ message, error }) => ({
+      name: `When_the_server_says_${message}_then_should_map_it`,
+      message,
+      want: { base_image_unavailable: BaseImageUnavailableError, invalid_state: InvalidStateError }[error],
+    })),
+  ])("$name", ({ message, want }) => {
+    const mapped = mapError(new ConnectError(message, Code.FailedPrecondition));
+
+    expect([mapped.constructor, mapped.message, mapped instanceof InvalidStateError]).toEqual([
+      want,
+      message,
+      want === InvalidStateError || want === BaseImageUnavailableError,
+    ]);
+  });
+
+  it("When_the_storage_error_is_imported_from_the_entrypoint_then_should_be_the_same_class", () => {
+    expect(PublicStorageConnectionDisabledError).toBe(StorageConnectionDisabledError);
+  });
+});
+
 it.each(parityVectors.reasons)("extracts the cause of $reason", ({ reason, cause }) => {
   expect(sessionTerminationCause(reason)).toBe(cause);
 });
@@ -712,4 +726,101 @@ it("keeps authentication and permission errors even when the message suggests a 
       },
     ),
   );
+});
+
+function errorInfoError(code: Code, message: string, detail: Uint8Array, type = "google.rpc.ErrorInfo"): ConnectError {
+  const err = new ConnectError(message, code);
+  err.details.push({ type, value: detail, debug: undefined });
+  return err;
+}
+
+function errorInfoBytes(fields: [number, string][]): Uint8Array {
+  const writer = new BinaryWriter();
+  for (const [field, value] of fields) writer.tag(field, WireType.LengthDelimited).string(value);
+  return writer.finish();
+}
+
+describe("errorInfoReason", () => {
+  it.each([
+    ["no detail", new ConnectError("refused", Code.FailedPrecondition), ""],
+    [
+      "another detail type",
+      errorInfoError(Code.FailedPrecondition, "refused", errorInfoBytes([[1, "X"]]), "google.rpc.RetryInfo"),
+      "",
+    ],
+    ["a malformed detail", errorInfoError(Code.FailedPrecondition, "refused", new Uint8Array([0x0a, 0x05, 0x41])), ""],
+    [
+      "a reason under a prefixed type URL",
+      errorInfoError(
+        Code.FailedPrecondition,
+        "refused",
+        errorInfoBytes([[1, "BASE_IMAGE_UNAVAILABLE"]]),
+        "type.googleapis.com/google.rpc.ErrorInfo",
+      ),
+      "BASE_IMAGE_UNAVAILABLE",
+    ],
+    [
+      "a type that only ends like ErrorInfo",
+      errorInfoError(Code.FailedPrecondition, "refused", errorInfoBytes([[1, "X"]]), "acme.google.rpc.ErrorInfo"),
+      "",
+    ],
+    [
+      "a reason after another field",
+      errorInfoError(
+        Code.FailedPrecondition,
+        "refused",
+        errorInfoBytes([
+          [2, "tenki.cloud"],
+          [1, "BASE_IMAGE_UNAVAILABLE"],
+        ]),
+      ),
+      "BASE_IMAGE_UNAVAILABLE",
+    ],
+    [
+      "a reason",
+      errorInfoError(Code.FailedPrecondition, "refused", errorInfoBytes([[1, "BASE_IMAGE_UNAVAILABLE"]])),
+      "BASE_IMAGE_UNAVAILABLE",
+    ],
+  ])("When the error carries %s then should return its reason", (_name, err, want) => {
+    expect(errorInfoReason(err)).toBe(want);
+  });
+});
+
+describe("BaseImageUnavailableError", () => {
+  it("When the error carries the BASE_IMAGE_UNAVAILABLE reason then should map it whatever the message", () => {
+    const err = errorInfoError(
+      Code.FailedPrecondition,
+      "base v2 is not offered here",
+      errorInfoBytes([[1, "BASE_IMAGE_UNAVAILABLE"]]),
+    );
+
+    const mapped = mapError(err);
+
+    expect(mapped).toBeInstanceOf(BaseImageUnavailableError);
+    expect(mapped).toBeInstanceOf(InvalidStateError);
+    expect(mapped.message).toBe("base v2 is not offered here");
+  });
+});
+
+describe("errorInfoReason properties", () => {
+  it("When the detail carries a reason after another field then should always return it", () => {
+    fc.assert(
+      fc.property(fc.stringMatching(/^[A-Z_]{0,40}$/), fc.string(), (reason, domain) => {
+        const bytes = errorInfoBytes([
+          [2, domain],
+          [1, reason],
+        ]);
+        expect(errorInfoReason(errorInfoError(Code.FailedPrecondition, "refused", bytes))).toBe(reason);
+      }),
+    );
+  });
+
+  it("When the detail is arbitrary bytes then should never throw", () => {
+    fc.assert(
+      fc.property(fc.uint8Array({ maxLength: 64 }), (bytes) => {
+        const reason = errorInfoReason(errorInfoError(Code.FailedPrecondition, "refused", bytes));
+        expect(typeof reason).toBe("string");
+      }),
+    );
+  });
 });
