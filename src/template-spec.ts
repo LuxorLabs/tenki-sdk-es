@@ -60,17 +60,13 @@ export const BASE_IMAGE_V2 = "v2";
 export type SandboxBaseImageVersion = typeof BASE_IMAGE_V1 | typeof BASE_IMAGE_V2;
 
 const BASE_IMAGE_SANDBOX = "sandbox";
-const BASE_IMAGE_SANDBOX_V2 = "sandbox-v2";
-
-/** @internal */
-export function isSandboxBase(base: string): base is SandboxBaseImageVersion {
-  return base === BASE_IMAGE_V1 || base === BASE_IMAGE_V2;
-}
 
 /** @internal The syntax of a base name; which names exist is the engine's call. */
 export function isWellFormedBase(base: string): boolean {
   return /^[a-z0-9][a-z0-9._-]{0,31}$/.test(base);
 }
+
+const BASE_NAME_VIOLATION = "Not a valid sandbox base version";
 
 /** A passwd account name or a numeric uid. */
 const TEMPLATE_USER_RE = /^[a-z_][a-z0-9_-]*$|^(0|[1-9][0-9]*)$/;
@@ -364,18 +360,15 @@ function normalizeAuthoredEnums(value: JsonValue, toAuthored: boolean, path: str
   return Object.entries(values).find(([, protobufName]) => protobufName === value)?.[0] ?? value;
 }
 
-/** Immutable fluent builder for the typed template build spec; defaults to base image "sandbox". */
+/** Immutable fluent builder for the typed template build spec; without a base the server uses the workspace's default base. */
 export class TemplateSpec {
   private proto: ProtoTemplateBuildSpec;
   private local?: LocalContext;
-  /** Records a `fromBaseImage` value that is neither v1 nor v2, for `validate` to report. */
+  /** Records a malformed `fromBaseImage` value, for `validate` to report. */
   private invalidBase = false;
 
   constructor() {
-    this.proto = create(TemplateBuildSpecSchema, {
-      specVersion: TEMPLATE_SPEC_VERSION,
-      base: { source: { case: "image", value: BASE_IMAGE_SANDBOX } },
-    });
+    this.proto = create(TemplateBuildSpecSchema);
   }
 
   /** Strictly decode authored JSON with short or protobuf enum names; unknown fields are rejected. */
@@ -418,7 +411,7 @@ export class TemplateSpec {
   toDirectRuntimeProto(): ProtoTemplateRuntime {
     const p = this.toProto();
     if (
-      // A saved runtime spec may omit the base or keep the builder's default one; the launch base replaces either.
+      // A saved runtime spec may omit the base or keep the old default "sandbox"; the launch base replaces either.
       (p.base?.source.case !== undefined &&
         !(p.base.source.case === "image" && p.base.source.value === BASE_IMAGE_SANDBOX)) ||
       p.context ||
@@ -430,14 +423,7 @@ export class TemplateSpec {
         "directRuntime accepts runtime settings only; configure the launch image, base (fromBaseImage) and resources on create",
       );
     }
-    const defaults = create(TemplateBuildSpecSchema, {
-      specVersion: TEMPLATE_SPEC_VERSION,
-      base: { source: { case: "image", value: BASE_IMAGE_SANDBOX } },
-    });
-    const filled = clone(TemplateBuildSpecSchema, p);
-    if (filled.base?.source.case === undefined) filled.base = defaults.base;
-    if (filled.specVersion.trim() === "") filled.specVersion = defaults.specVersion;
-    const violations = this.violations(filled);
+    const violations = this.violations({ ...p, base: undefined });
     if (violations.length) throw new TemplateSpecValidationError(violations);
     if (
       !p.runtime ||
@@ -455,22 +441,19 @@ export class TemplateSpec {
     return normalizeAuthoredEnums(toJson(TemplateBuildSpecSchema, this.proto), true);
   }
 
-  /** Build on "v1" ("sandbox", TEMPLATE_SPEC_VERSION) or "v2" ("sandbox-v2", TEMPLATE_SPEC_VERSION_SANDBOX). */
-  fromBaseImage(base: SandboxBaseImageVersion): TemplateSpec {
+  /** Build on a base such as "v2"; the server picks its image and spec version and decides which bases exist. */
+  fromBaseImage(base: SandboxBaseImageVersion | (string & {})): TemplateSpec {
     const requested = typeof base === "string" ? base.trim() : "";
-    if (!isSandboxBase(requested)) {
+    if (!isWellFormedBase(requested)) {
       const next = TemplateSpec.fromProto(this.proto);
       next.local = this.local;
       next.invalidBase = true;
       return next;
     }
-    const v2 = requested === BASE_IMAGE_V2;
-    const next = this.withBase({ case: "image", value: v2 ? BASE_IMAGE_SANDBOX_V2 : BASE_IMAGE_SANDBOX });
-    next.proto.specVersion = v2 ? TEMPLATE_SPEC_VERSION_SANDBOX : TEMPLATE_SPEC_VERSION;
-    return next;
+    return this.withBase({ case: "baseImageVersion", value: requested });
   }
 
-  /** Set the spec version, such as TEMPLATE_SPEC_VERSION_SANDBOX for a child of a template or snapshot on the v2 base. */
+  /** Set the spec version; omit it with fromBaseImage, and the server picks it from the base or from the parent of a child. */
   specVersion(version: string): TemplateSpec {
     return this.update((p) => {
       p.specVersion = version.trim();
@@ -759,14 +742,8 @@ export class TemplateSpec {
   private violations(p: ProtoTemplateBuildSpec): TemplateSpecViolation[] {
     const v: TemplateSpecViolation[] = [];
 
-    if (p.specVersion.trim() === "") {
-      v.push({ field: "specVersion", message: "specVersion is required" });
-    }
     if (this.invalidBase) {
-      v.push({
-        field: "base",
-        message: `Invalid sandbox base version. Valid options: '${BASE_IMAGE_V1}', '${BASE_IMAGE_V2}'`,
-      });
+      v.push({ field: "base", message: BASE_NAME_VIOLATION });
     }
 
     if (p.dockerfile) {
@@ -787,19 +764,22 @@ export class TemplateSpec {
       }
       validateDockerfile(p.dockerfile, v);
     }
-    if (!p.base || p.base.source.case === undefined) {
-      if (!p.dockerfile) v.push({ field: "base", message: "exactly one base source is required" });
-    } else if (p.base.source.case === "image" && p.base.source.value.trim() === "") {
+    const source = p.base?.source;
+    if (p.base && source?.case === undefined) {
+      v.push({ field: "base", message: "exactly one base source is required" });
+    } else if (source?.case === "image" && source.value.trim() === "") {
       v.push({ field: "base.image", message: "image must not be empty" });
-    } else if (p.base.source.case === "containerImage") {
-      if (p.base.source.value.ref.trim() === "") {
+    } else if (source?.case === "containerImage") {
+      if (source.value.ref.trim() === "") {
         v.push({ field: "base.containerImage.ref", message: "container image reference cannot be empty" });
       }
-      validateContainerImageEnv(p.base.source.value.env, v);
-    } else if (p.base.source.case === "templateId" && !UUID_RE.test(p.base.source.value)) {
+      validateContainerImageEnv(source.value.env, v);
+    } else if (source?.case === "templateId" && !UUID_RE.test(source.value)) {
       v.push({ field: "base.templateId", message: "template_id must be a UUID" });
-    } else if (p.base.source.case === "snapshotId" && !UUID_RE.test(p.base.source.value)) {
+    } else if (source?.case === "snapshotId" && !UUID_RE.test(source.value)) {
       v.push({ field: "base.snapshotId", message: "snapshot_id must be a UUID" });
+    } else if (source?.case === "baseImageVersion" && !isWellFormedBase(source.value)) {
+      v.push({ field: "base.baseImageVersion", message: BASE_NAME_VIOLATION });
     }
 
     validatePath(p.workdir, "workdir", v, false, "workdir");

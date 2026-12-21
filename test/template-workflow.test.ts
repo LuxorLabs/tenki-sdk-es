@@ -120,7 +120,7 @@ describe("template builder workflow", () => {
     const sdk = makeSdk(rpcClient);
 
     const template = await sdk.createTemplate({ workspaceId: "workspace-1", name: "node-api", spec });
-    expect(rpcClient.createTemplate.mock.calls[0]?.[0].builderSpec?.specVersion).toBe("tenki.template.v1");
+    expect(rpcClient.createTemplate.mock.calls[0]?.[0].builderSpec?.specVersion).toBe("");
 
     const events: TemplateBuildEvent[] = [];
     const build = await sdk.buildTemplate(template, {

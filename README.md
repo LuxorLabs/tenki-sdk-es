@@ -675,7 +675,7 @@ await sandbox.deleteRegistryImageVersion(
 
 ## Templates
 
-Templates are typed, immutable recipes built into private digest-addressed images. `TemplateSpec` is a fluent immutable builder: every method returns a new spec, the default base is the Luxor image `sandbox`, and `copy` sources are relative to the build context: a Git checkout (`withGitContext`) or a local directory uploaded when the template is created or updated.
+Templates are typed, immutable recipes built into private digest-addressed images. `TemplateSpec` is a fluent immutable builder: every method returns a new spec, and `copy` sources are relative to the build context: a Git checkout (`withGitContext`) or a local directory uploaded when the template is created or updated.
 
 ```typescript
 import { TemplateSpec } from "@luxorai/sandbox";
@@ -710,7 +710,7 @@ const context = await sandbox.uploadTemplateContext({ dir: "./services/api" });
 const reused = appSpec.withUploadedContext(context.sha256);
 ```
 
-`.fromBaseImage("v2")` writes `specVersion: sandbox.template.v1` on the `sandbox-v2` image, whose account is `sandbox` in `/home/sandbox`. Leave `workdir` unset to get the base's default checkout directory for a Git context. For a child of a template or snapshot, set `.specVersion(...)` to the parent's spec version, such as `TEMPLATE_SPEC_VERSION_SANDBOX` for a v2 parent.
+Templates use the workspace's default base unless `.fromBaseImage(...)` is set: `new TemplateSpec()` sends no `specVersion` and no base, and the server fills in both. `.fromBaseImage("v2")` asks for base v2; the server picks its image and spec version and decides which bases the workspace may use. Leave `workdir` unset to get the base's default checkout directory for a Git context. With `.fromBaseImage(...)`, leave `specVersion` unset. A child of a template or snapshot takes its parent's spec version.
 
 Build it, observing ordered log/progress events. Build secrets are explicit request-time values: they never land in the template, spec hash, provenance, or logs. Interrupting the observer (handler error, AbortSignal, Ctrl-C) stops watching only; cancelling the remote build is always explicit via `cancelTemplateBuild`.
 

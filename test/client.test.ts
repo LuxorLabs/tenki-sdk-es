@@ -29,7 +29,7 @@ import {
 } from "../src/internal/proto/tenki/sandbox/v1/sandbox_pb.js";
 import { advancePageToken } from "../src/pagination.js";
 import { tailnetAttachmentToProto, TailnetAuthKey, tailnetStatusFromProto } from "../src/tailnet.js";
-import { TemplateSpec, type SandboxBaseImageVersion } from "../src/template-spec.js";
+import { TemplateSpec } from "../src/template-spec.js";
 import { SandboxWarningCodes } from "../src/warning.js";
 import { parityVectors } from "./parity-vectors.js";
 
@@ -1157,9 +1157,9 @@ describe("TenkiSandbox.create fromBaseImage", () => {
       want: conflict,
     },
     {
-      name: "When_a_direct_runtime_has_an_unknown_base_then_should_reject",
-      options: { directRuntime: new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).start("npm start") },
-      want: { error: "invalid template spec: base: Invalid sandbox base version. Valid options: 'v1', 'v2'" },
+      name: "When_a_direct_runtime_has_a_malformed_base_then_should_reject",
+      options: { directRuntime: new TemplateSpec().fromBaseImage("V2").start("npm start") },
+      want: { error: "invalid template spec: base: Not a valid sandbox base version" },
     },
     {
       name: "When_a_direct_runtime_sets_a_base_then_should_point_to_fromBaseImage",

@@ -185,8 +185,8 @@ describe("TenkiSandbox template APIs", () => {
     });
 
     const request = rpcClient.createTemplate.mock.calls[0]?.[0];
-    expect(request.builderSpec?.specVersion).toBe("sandbox.template.v1");
-    expect(request.builderSpec?.base?.source).toEqual({ case: "image", value: "sandbox-v2" });
+    expect(request.builderSpec?.specVersion).toBe("");
+    expect(request.builderSpec?.base?.source).toEqual({ case: "baseImageVersion", value: "v2" });
     expect(request.builderSpec?.steps).toHaveLength(1);
     expect(template.spec).toBeInstanceOf(TemplateSpec);
     expect(template.specHash).toBe("sha256:" + "a".repeat(64));

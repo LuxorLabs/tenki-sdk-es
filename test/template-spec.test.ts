@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { InvalidTemplateSpecError } from "../src/errors.js";
 import {
   BASE_IMAGE_V2,
-  TEMPLATE_SPEC_VERSION,
+  isWellFormedBase,
   TEMPLATE_SPEC_VERSION_LUXOR,
   TEMPLATE_SPEC_VERSION_SANDBOX,
   TemplateSpec,
@@ -12,9 +12,11 @@ import {
 } from "../src/template-spec.js";
 import { parityVectors } from "./parity-vectors.js";
 
+const BASE_NAME_VIOLATION = "Not a valid sandbox base version";
+
 describe("TemplateSpec", () => {
-  it("defaults to the sandbox base image and v1 spec version", () => {
-    expect(new TemplateSpec().toJSON()).toEqual({ specVersion: "tenki.template.v1", base: { image: "sandbox" } });
+  it("When_nothing_is_set_then_should_leave_the_spec_version_and_base_to_the_server", () => {
+    expect(new TemplateSpec().toJSON()).toEqual({});
   });
 
   it("does not expose a local hash", () => {
@@ -52,8 +54,7 @@ describe("TemplateSpec", () => {
       .resources({ cpuCores: 2, memoryMb: 4096, diskSizeGb: 10 });
 
     expect(spec.toJSON()).toEqual({
-      specVersion: "tenki.template.v1",
-      base: { image: "sandbox" },
+      base: { baseImageVersion: "v1" },
       workdir: "/home/tenki/app",
       context: {
         source: { git: { repo: "https://github.com/acme/app", ref: "main" } },
@@ -118,13 +119,12 @@ describe("TemplateSpec", () => {
       .run("apt-get update");
     // Same document as the Go and Python container image serialization tests.
     expect(JSON.stringify(spec.toJSON())).toBe(
-      '{"specVersion":"tenki.template.v1","base":{"containerImage":{"ref":"ubuntu:24.04","platform":"linux/amd64","user":"app","env":{"APP_MODE":"template"}}},"steps":[{"run":{"command":"apt-get update"}}]}',
+      '{"base":{"containerImage":{"ref":"ubuntu:24.04","platform":"linux/amd64","user":"app","env":{"APP_MODE":"template"}}},"steps":[{"run":{"command":"apt-get update"}}]}',
     );
     expect(spec.validate()).toEqual([]);
     expect(TemplateSpec.fromJSON(JSON.stringify(spec)).toJSON()).toEqual(spec.toJSON());
 
     expect(new TemplateSpec().fromContainerImage("ubuntu:24.04").toJSON()).toEqual({
-      specVersion: "tenki.template.v1",
       base: { containerImage: { ref: "ubuntu:24.04" } },
     });
     expect(new TemplateSpec().fromContainerImage(" ").validate()).toContainEqual({
@@ -140,7 +140,6 @@ describe("TemplateSpec", () => {
       ).toEqual(["base.containerImage.env"]);
     }
     expect(new TemplateSpec().fromImage("ubuntu:24.04").toJSON()).toEqual({
-      specVersion: "tenki.template.v1",
       base: { image: "ubuntu:24.04" },
     });
   });
@@ -310,11 +309,30 @@ describe("TemplateSpec", () => {
     });
 
     it.each([
-      { name: "When_the_spec_is_the_default_then_should_pass", spec: () => new TemplateSpec(), want: [] },
       {
-        name: "When_base_is_unknown_then_should_report_a_base_violation",
-        spec: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion),
-        want: [{ field: "base", message: "Invalid sandbox base version. Valid options: 'v1', 'v2'" }],
+        name: "When_the_spec_sets_no_version_or_base_then_should_leave_them_to_the_server",
+        spec: () => new TemplateSpec(),
+        want: [],
+      },
+      {
+        name: "When_base_is_well_formed_then_should_leave_it_to_the_server",
+        spec: () => new TemplateSpec().fromBaseImage("v3"),
+        want: [],
+      },
+      {
+        name: "When_base_is_malformed_then_should_report_a_base_violation",
+        spec: () => new TemplateSpec().fromBaseImage("V2"),
+        want: [{ field: "base", message: BASE_NAME_VIOLATION }],
+      },
+      {
+        name: "When_a_loaded_base_version_is_malformed_then_should_report_it",
+        spec: () => TemplateSpec.fromJSON({ base: { baseImageVersion: "V2" } }),
+        want: [{ field: "base.baseImageVersion", message: BASE_NAME_VIOLATION }],
+      },
+      {
+        name: "When_the_base_has_no_source_then_should_require_one",
+        spec: () => TemplateSpec.fromJSON({ base: {} }),
+        want: [{ field: "base", message: "exactly one base source is required" }],
       },
       {
         name: "When_the_base_image_is_empty_then_should_reject_it",
@@ -614,52 +632,54 @@ describe("TemplateSpec user", () => {
 });
 
 describe("TemplateSpec.fromBaseImage", () => {
-  const spec = (specVersion: string, image: string, workdir = "") => ({
-    specVersion,
-    base: { image },
+  const onBase = (baseImageVersion: string, workdir = "") => ({
+    base: { baseImageVersion },
     ...(workdir ? { workdir } : {}),
   });
   it.each([
     {
-      name: "When_base_is_v1_then_should_build_the_v1_spec_on_sandbox",
-      build: () => new TemplateSpec().fromBaseImage("v2").fromBaseImage("v1"),
-      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox"), invalidBase: false },
+      name: "When_base_is_well_formed_then_should_set_only_the_trimmed_base_version",
+      build: () => new TemplateSpec().workdir("/srv/app").fromBaseImage(" v2 "),
+      want: { spec: onBase("v2", "/srv/app"), invalidBase: false },
     },
     {
-      name: "When_base_is_v2_then_should_build_the_sandbox_spec_on_sandbox_v2",
-      build: () => new TemplateSpec().workdir("/srv/app").fromBaseImage(" v2 " as SandboxBaseImageVersion),
-      want: { spec: spec(TEMPLATE_SPEC_VERSION_SANDBOX, "sandbox-v2", "/srv/app"), invalidBase: false },
+      name: "When_another_base_is_set_then_should_replace_it_and_keep_the_spec_version",
+      build: () =>
+        new TemplateSpec().specVersion(TEMPLATE_SPEC_VERSION_SANDBOX).fromImage("acme/app:latest").fromBaseImage("v2"),
+      want: {
+        spec: { specVersion: TEMPLATE_SPEC_VERSION_SANDBOX, base: { baseImageVersion: "v2" } },
+        invalidBase: false,
+      },
     },
     {
-      name: "When_base_is_unknown_then_should_keep_the_spec_and_mark_the_base_invalid",
-      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion),
-      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox"), invalidBase: true },
+      name: "When_base_is_unknown_but_well_formed_then_should_leave_it_to_the_server",
+      build: () => new TemplateSpec().fromBaseImage("v3"),
+      want: { spec: onBase("v3"), invalidBase: false },
+    },
+    {
+      name: "When_base_is_malformed_then_should_keep_the_spec_and_mark_the_base_invalid",
+      build: () => new TemplateSpec().fromBaseImage("v2").fromBaseImage("V2"),
+      want: { spec: onBase("v2"), invalidBase: true },
     },
     {
       name: "When_base_is_blank_then_should_mark_the_base_invalid",
-      build: () => new TemplateSpec().fromBaseImage(" " as SandboxBaseImageVersion),
-      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox"), invalidBase: true },
+      build: () => new TemplateSpec().fromBaseImage(" "),
+      want: { spec: {}, invalidBase: true },
     },
     {
       name: "When_base_is_not_a_string_then_should_mark_the_base_invalid",
       build: () => new TemplateSpec().fromBaseImage(undefined as unknown as SandboxBaseImageVersion),
-      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox"), invalidBase: true },
+      want: { spec: {}, invalidBase: true },
     },
     {
-      name: "When_an_unknown_base_is_followed_by_a_blank_base_then_should_stay_invalid",
-      build: () =>
-        new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).fromBaseImage("" as SandboxBaseImageVersion),
-      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox"), invalidBase: true },
+      name: "When_a_malformed_base_is_followed_by_a_blank_base_then_should_stay_invalid",
+      build: () => new TemplateSpec().fromBaseImage("V2").fromBaseImage(""),
+      want: { spec: {}, invalidBase: true },
     },
     {
-      name: "When_an_unknown_base_is_followed_by_other_settings_then_should_stay_invalid",
-      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).workdir("/srv/app"),
-      want: { spec: spec(TEMPLATE_SPEC_VERSION, "sandbox", "/srv/app"), invalidBase: true },
-    },
-    {
-      name: "When_an_unknown_base_is_replaced_by_an_image_then_should_clear_the_mark",
-      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).fromImage("acme/app:latest"),
-      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { image: "acme/app:latest" } }, invalidBase: false },
+      name: "When_a_malformed_base_is_followed_by_other_settings_then_should_stay_invalid",
+      build: () => new TemplateSpec().fromBaseImage("V2").workdir("/srv/app"),
+      want: { spec: { workdir: "/srv/app" }, invalidBase: true },
     },
   ])("$name", ({ build, want }) => {
     const built = build();
@@ -673,12 +693,12 @@ describe("TemplateSpec.fromImage", () => {
     {
       name: "When_an_image_is_set_then_should_use_it_trimmed",
       build: () => new TemplateSpec().fromImage(" acme/app:latest "),
-      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { image: "acme/app:latest" } }, invalidBase: false },
+      want: { spec: { base: { image: "acme/app:latest" } }, invalidBase: false },
     },
     {
-      name: "When_an_unknown_base_is_replaced_by_an_image_then_should_clear_the_mark",
-      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).fromImage("acme/app:latest"),
-      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { image: "acme/app:latest" } }, invalidBase: false },
+      name: "When_a_malformed_base_is_replaced_by_an_image_then_should_clear_the_mark",
+      build: () => new TemplateSpec().fromBaseImage("V2").fromImage("acme/app:latest"),
+      want: { spec: { base: { image: "acme/app:latest" } }, invalidBase: false },
     },
   ])("$name", ({ build, want }) => {
     const built = build();
@@ -693,17 +713,17 @@ describe("TemplateSpec.fromTemplate", () => {
     {
       name: "When_a_parent_template_id_is_set_then_should_use_it_trimmed",
       build: () => new TemplateSpec().fromTemplate(` ${templateId} `),
-      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { templateId } }, invalidBase: false },
+      want: { spec: { base: { templateId } }, invalidBase: false },
     },
     {
       name: "When_a_parent_template_object_is_set_then_should_use_its_id",
       build: () => new TemplateSpec().fromTemplate({ id: templateId }),
-      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { templateId } }, invalidBase: false },
+      want: { spec: { base: { templateId } }, invalidBase: false },
     },
     {
-      name: "When_an_unknown_base_is_replaced_by_a_template_then_should_clear_the_mark",
-      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).fromTemplate(templateId),
-      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { templateId } }, invalidBase: false },
+      name: "When_a_malformed_base_is_replaced_by_a_template_then_should_clear_the_mark",
+      build: () => new TemplateSpec().fromBaseImage("V2").fromTemplate(templateId),
+      want: { spec: { base: { templateId } }, invalidBase: false },
     },
   ])("$name", ({ build, want }) => {
     const built = build();
@@ -718,17 +738,17 @@ describe("TemplateSpec.fromSnapshot", () => {
     {
       name: "When_a_parent_snapshot_id_is_set_then_should_use_it_trimmed",
       build: () => new TemplateSpec().fromSnapshot(` ${snapshotId} `),
-      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { snapshotId } }, invalidBase: false },
+      want: { spec: { base: { snapshotId } }, invalidBase: false },
     },
     {
       name: "When_a_parent_snapshot_object_is_set_then_should_use_its_id",
       build: () => new TemplateSpec().fromSnapshot({ id: snapshotId }),
-      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { snapshotId } }, invalidBase: false },
+      want: { spec: { base: { snapshotId } }, invalidBase: false },
     },
     {
-      name: "When_an_unknown_base_is_replaced_by_a_snapshot_then_should_clear_the_mark",
-      build: () => new TemplateSpec().fromBaseImage("v3" as SandboxBaseImageVersion).fromSnapshot(snapshotId),
-      want: { spec: { specVersion: TEMPLATE_SPEC_VERSION, base: { snapshotId } }, invalidBase: false },
+      name: "When_a_malformed_base_is_replaced_by_a_snapshot_then_should_clear_the_mark",
+      build: () => new TemplateSpec().fromBaseImage("V2").fromSnapshot(snapshotId),
+      want: { spec: { base: { snapshotId } }, invalidBase: false },
     },
   ])("$name", ({ build, want }) => {
     const built = build();
@@ -747,17 +767,12 @@ describe("TemplateSpec.update", () => {
         base.fromImage("acme/app:latest");
         return base;
       },
-      want: { specVersion: TEMPLATE_SPEC_VERSION, base: { image: "sandbox" }, workdir: "/home/tenki/app" },
+      want: { workdir: "/home/tenki/app" },
     },
     {
       name: "When_a_branch_adds_a_step_then_should_carry_only_its_own_step",
       build: () => base.run("npm ci"),
-      want: {
-        specVersion: TEMPLATE_SPEC_VERSION,
-        base: { image: "sandbox" },
-        workdir: "/home/tenki/app",
-        steps: [{ run: { command: "npm ci" } }],
-      },
+      want: { workdir: "/home/tenki/app", steps: [{ run: { command: "npm ci" } }] },
     },
   ])("$name", ({ build, want }) => {
     expect(build().toJSON()).toEqual(want);
@@ -773,9 +788,9 @@ describe("TemplateSpec.specVersion", () => {
       want: { specVersion: TEMPLATE_SPEC_VERSION_SANDBOX, base: { templateId: parentId } },
     },
     {
-      name: "When_the_default_spec_is_set_then_should_keep_the_v2_base",
-      build: () => new TemplateSpec().fromBaseImage("v2").specVersion(TEMPLATE_SPEC_VERSION),
-      want: { specVersion: TEMPLATE_SPEC_VERSION, base: { image: "sandbox-v2" } },
+      name: "When_a_version_is_set_on_a_base_then_should_keep_the_base",
+      build: () => new TemplateSpec().fromBaseImage("v2").specVersion(TEMPLATE_SPEC_VERSION_SANDBOX),
+      want: { specVersion: TEMPLATE_SPEC_VERSION_SANDBOX, base: { baseImageVersion: "v2" } },
     },
   ])("$name", ({ build, want }) => {
     expect(build().toJSON()).toEqual(want);
@@ -783,22 +798,24 @@ describe("TemplateSpec.specVersion", () => {
 });
 
 describe("TemplateSpec.fromBaseImage properties", () => {
-  it("When_any_padded_valid_base_is_chosen_then_should_validate", () => {
+  it("When_any_padded_well_formed_base_is_chosen_then_should_validate", () => {
     fc.assert(
-      fc.property(fc.constantFrom("v1", "v2"), fc.stringMatching(/^[ \t]{0,3}$/), (base, padding) => {
-        expect(
-          new TemplateSpec().fromBaseImage(`${padding}${base}${padding}` as SandboxBaseImageVersion).validate(),
-        ).toEqual([]);
-      }),
+      fc.property(
+        fc.stringMatching(/^[a-z0-9][a-z0-9._-]{0,31}$/),
+        fc.stringMatching(/^[ \t]{0,3}$/),
+        (base, padding) => {
+          expect(new TemplateSpec().fromBaseImage(`${padding}${base}${padding}`).validate()).toEqual([]);
+        },
+      ),
     );
   });
 
-  it("When_any_other_base_is_chosen_then_should_mark_it_until_a_new_base_replaces_it", () => {
+  it("When_any_malformed_base_is_chosen_then_should_mark_it_until_a_new_base_replaces_it", () => {
     fc.assert(
       fc.property(
-        fc.string().filter((base) => !["v1", "v2"].includes(base.trim())),
+        fc.string().filter((base) => !isWellFormedBase(base.trim())),
         (base) => {
-          const marked = new TemplateSpec().fromBaseImage(base as SandboxBaseImageVersion);
+          const marked = new TemplateSpec().fromBaseImage(base);
           expect(marked.validate().map((v) => v.field)).toEqual(["base"]);
           expect(marked.fromImage("acme/app:latest").validate()).toEqual([]);
         },
@@ -823,8 +840,12 @@ describe("TemplateSpec.toDirectRuntimeProto", () => {
   const start = { case: "start", value: expect.objectContaining({ command: "npm start" }) };
   it.each([
     {
-      name: "When_the_spec_keeps_the_default_base_then_should_return_the_runtime",
+      name: "When_the_spec_sets_no_base_then_should_return_the_runtime",
       spec: () => new TemplateSpec().start("npm start"),
+    },
+    {
+      name: "When_the_spec_keeps_the_old_default_base_then_should_return_the_runtime",
+      spec: () => new TemplateSpec().fromImage("sandbox").start("npm start"),
     },
     {
       name: "When_the_spec_has_no_base_then_should_return_the_runtime",
@@ -836,6 +857,12 @@ describe("TemplateSpec.toDirectRuntimeProto", () => {
     },
   ])("$name", ({ spec }) => {
     expect(spec().toDirectRuntimeProto().entrypoint).toEqual(start);
+  });
+
+  it("When_the_base_is_malformed_then_should_report_it", () => {
+    expect(() => new TemplateSpec().fromBaseImage("V2").start("npm start").toDirectRuntimeProto()).toThrow(
+      `base: ${BASE_NAME_VIOLATION}`,
+    );
   });
 
   it("When_the_spec_sets_another_base_then_should_point_to_fromBaseImage", () => {
