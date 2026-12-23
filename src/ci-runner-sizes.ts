@@ -3,6 +3,8 @@ export interface CIRunnerSize {
   runsOnLabel: string;
   cpu: number;
   memoryGiB: number;
+  /** Workspace list price in decimal USD per minute, empty when unavailable. */
+  usdPerMinute?: string;
 }
 
 /** The sizes Luxor CI can run for a workspace, within its job-size limits, smallest first. */

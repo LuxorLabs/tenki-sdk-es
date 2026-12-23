@@ -1071,7 +1071,7 @@ describe("listCIRunnerSizes", () => {
       expect(req.workspaceId).toBeUndefined();
       return create(ListCIRunnerSizesResponseSchema, {
         sizes: [
-          create(CIRunnerSizeSchema, { runsOnLabel: "tenki-small-2c-4g", cpu: 2, memory: 4 }),
+          create(CIRunnerSizeSchema, { runsOnLabel: "tenki-small-2c-4g", cpu: 2, memory: 4, usdPerMinute: "0.004" }),
           create(CIRunnerSizeSchema, { runsOnLabel: "tenki-medium-4c-8g", cpu: 4, memory: 8 }),
         ],
         defaultRunsOnLabel: "tenki-small-2c-4g",
@@ -1082,8 +1082,8 @@ describe("listCIRunnerSizes", () => {
 
     await expect(client.listCIRunnerSizes()).resolves.toEqual({
       sizes: [
-        { runsOnLabel: "tenki-small-2c-4g", cpu: 2, memoryGiB: 4 },
-        { runsOnLabel: "tenki-medium-4c-8g", cpu: 4, memoryGiB: 8 },
+        { runsOnLabel: "tenki-small-2c-4g", cpu: 2, memoryGiB: 4, usdPerMinute: "0.004" },
+        { runsOnLabel: "tenki-medium-4c-8g", cpu: 4, memoryGiB: 8, usdPerMinute: "" },
       ],
       defaultRunsOnLabel: "tenki-small-2c-4g",
     });

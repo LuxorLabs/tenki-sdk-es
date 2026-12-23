@@ -1860,6 +1860,7 @@ export class TenkiSandbox implements AsyncDisposable {
           runsOnLabel: size.runsOnLabel,
           cpu: size.cpu,
           memoryGiB: size.memory,
+          usdPerMinute: size.usdPerMinute,
         })),
         defaultRunsOnLabel: resp.defaultRunsOnLabel,
       };
