@@ -61,8 +61,8 @@ export function pollBackoffMs(attempt: number): number {
   return 2_000;
 }
 
-// snapshotReadyPollDelayMs is the delay before the next snapshot readiness poll.
-// Most snapshots are ready within a few seconds, so poll tightly then back off.
+// snapshotReadyPollDelayMs is the delay before the next snapshot readiness or pause poll.
+// Most snapshots and pauses are ready within a few seconds, so poll tightly then back off.
 export function snapshotReadyPollDelayMs(elapsedMs: number): number {
   if (elapsedMs < 3_000) return 100;
   if (elapsedMs < 15_000) return 250;

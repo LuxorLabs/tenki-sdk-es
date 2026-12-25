@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { durationFromMs, timestampDate, timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, type Client } from "@connectrpc/connect";
 
-import { DEFAULT_VOLUME_DETACH_TIMEOUT_MS, pollBackoffMs } from "./constants.js";
+import { DEFAULT_VOLUME_DETACH_TIMEOUT_MS, pollBackoffMs, snapshotReadyPollDelayMs } from "./constants.js";
 import type { SessionCost } from "./cost.js";
 import { sessionCostFromProto } from "./cost.js";
 import {
@@ -1114,33 +1114,38 @@ export class Session implements SessionHandle, AsyncDisposable {
 
   async waitPaused(timeoutMs?: number, signal?: AbortSignal): Promise<void> {
     const timeout = timeoutMs ?? 180_000;
-    const deadline = timeout > 0 ? Date.now() + timeout : undefined;
-    const start = Date.now();
+    // performance.now() is monotonic: a wall-clock step must not stretch the wait or reset the poll schedule.
+    const start = performance.now();
+    const deadline = timeout > 0 ? start + timeout : undefined;
     let sawPausing = false;
-    let attempt = 0;
-    while (deadline === undefined || Date.now() < deadline) {
+    for (;;) {
       signal?.throwIfAborted();
+      let polled = true;
       try {
         const resp = await this.rpcClient.getSession(create(GetSessionRequestSchema, { sessionId: this.id }));
         if (resp.session) this.applyProto(resp.session);
       } catch (err) {
         const mapped = mapError(err);
-        if (mapped instanceof SessionNotFoundError || mapped instanceof UnavailableError) {
-          await sleep(pollBackoffMs(attempt), signal);
-          attempt++;
-          continue;
+        if (!(mapped instanceof SessionNotFoundError || mapped instanceof UnavailableError)) throw mapped;
+        polled = false;
+      }
+      if (polled) {
+        if (this.state === "PAUSED") return;
+        if (isTerminal(this.state)) throw this.terminalStateError();
+        if (this.state === "PAUSING") {
+          sawPausing = true;
+        } else if (this.state === "RUNNING" && (sawPausing || performance.now() - start > PAUSE_REVERT_GRACE_MS)) {
+          throw new PauseFailedError(`pause failed: session ${this.id} reverted to ${this.state}`);
         }
-        throw mapped;
       }
-      if (this.state === "PAUSED") return;
-      if (isTerminal(this.state)) throw this.terminalStateError();
-      if (this.state === "PAUSING") {
-        sawPausing = true;
-      } else if (this.state === "RUNNING" && (sawPausing || Date.now() - start > PAUSE_REVERT_GRACE_MS)) {
-        throw new PauseFailedError(`pause failed: session ${this.id} reverted to ${this.state}`);
+      let delay = snapshotReadyPollDelayMs(performance.now() - start);
+      if (deadline !== undefined) {
+        // The last sleep ends at the deadline, so a pause that lands just before it is still seen.
+        const remaining = deadline - performance.now();
+        if (remaining <= 0) break;
+        delay = Math.min(delay, remaining);
       }
-      await sleep(pollBackoffMs(attempt), signal);
-      attempt++;
+      await sleep(delay, signal);
     }
     throw new Error(`timeout waiting for session ${this.id} to pause`);
   }

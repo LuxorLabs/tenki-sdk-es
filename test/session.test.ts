@@ -1366,6 +1366,7 @@ describe("Session waitResumed", () => {
 describe("Session waitPaused", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   function getSessionSequence(states: SessionState[]) {
@@ -1390,6 +1391,71 @@ describe("Session waitPaused", () => {
 
     await session.waitPaused(10_000);
     expect(session.state).toBe("PAUSED");
+  });
+
+  it("notices a pause within one short poll, also after temporary errors", async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    const sequence = getSessionSequence([...Array<SessionState>(12).fill(SessionState.PAUSING), SessionState.PAUSED]);
+    const rpcClient = makeRpcClient();
+    rpcClient.getSession = vi
+      .fn(sequence)
+      .mockRejectedValueOnce(new ConnectError("session not found", Code.NotFound))
+      .mockRejectedValueOnce(new ConnectError("gateway unavailable", Code.Unavailable));
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    const waiting = session.waitPaused(60_000).then(() => Date.now() - start);
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(await waiting).toBe(1_400);
+    expect(rpcClient.getSession).toHaveBeenCalledTimes(15);
+  });
+
+  it("bounds the polls over a long pause", async () => {
+    vi.useFakeTimers();
+    const rpcClient = makeRpcClient();
+    rpcClient.getSession = getSessionSequence([SessionState.PAUSING]);
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    const assertion = expect(session.waitPaused()).rejects.toThrow(/timeout waiting for session/);
+    await vi.advanceTimersByTimeAsync(181_000);
+    await assertion;
+
+    // 30 polls in the first 3s, 48 more up to 15s, then one per second through the deadline.
+    expect(rpcClient.getSession).toHaveBeenCalledTimes(244);
+  });
+
+  it("sees a pause that lands just before the deadline", async () => {
+    vi.useFakeTimers();
+    const start = Date.now();
+    // The 79th poll is at 15s; the pause lands before the next one, which the deadline pulls in to 15.75s.
+    const rpcClient = makeRpcClient();
+    rpcClient.getSession = getSessionSequence([
+      ...Array<SessionState>(79).fill(SessionState.PAUSING),
+      SessionState.PAUSED,
+    ]);
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    const waiting = session.waitPaused(15_750).then(() => Date.now() - start);
+    await vi.advanceTimersByTimeAsync(20_000);
+
+    expect(await waiting).toBe(15_750);
+  });
+
+  it("keeps its poll schedule when the wall clock steps back", async () => {
+    vi.useFakeTimers();
+    const rpcClient = makeRpcClient();
+    rpcClient.getSession = getSessionSequence([SessionState.PAUSING]);
+    const session = makeSession(rpcClient, makeDataPlaneRunClient());
+
+    const assertion = expect(session.waitPaused(20_000)).rejects.toThrow(/timeout waiting for session/);
+    await vi.advanceTimersByTimeAsync(10_000);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    await vi.advanceTimersByTimeAsync(11_000);
+    await assertion;
+
+    // 30 polls in the first 3s, 48 more up to 15s, then one per second through the 20s deadline.
+    expect(rpcClient.getSession).toHaveBeenCalledTimes(84);
   });
 
   it.each([0, -1])("treats timeout %i as unbounded", async (timeout) => {
