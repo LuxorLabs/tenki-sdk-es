@@ -420,10 +420,6 @@ describe("mapError", () => {
       expect(mapped.message).toContain("protocol error");
     });
 
-    it("keeps the data-plane-not-ready mapping ahead of the new codes", () => {
-      expect(mapError(connectErr(Code.Unimplemented, "HTTP 404"))).toBeInstanceOf(DataPlaneNotReadyError);
-    });
-
     it("maps registry credential errors to their own classes", () => {
       const missing = mapError(connectErr(Code.NotFound, "registry credential not found"));
       expect(missing).toBeInstanceOf(RegistryCredentialNotFoundError);

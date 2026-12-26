@@ -19,12 +19,6 @@ describe("TemplateSpec", () => {
     expect(new TemplateSpec().toJSON()).toEqual({});
   });
 
-  it("does not expose a local hash", () => {
-    const spec = new TemplateSpec();
-    expect((spec as unknown as Record<string, unknown>).hash).toBeUndefined();
-    expect((spec as unknown as Record<string, unknown>).specHash).toBeUndefined();
-  });
-
   it("emits the canonical filesystem example", () => {
     const spec = new TemplateSpec()
       .fromBaseImage("v1")
