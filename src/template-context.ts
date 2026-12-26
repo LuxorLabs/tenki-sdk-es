@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
-import { lstat, open, readdir, readFile, readlink, rm, stat, type FileHandle } from "node:fs/promises";
+import { lstat, open, readdir, readFile, readlink, realpath, rm, stat, type FileHandle } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Readable, Transform, type Writable } from "node:stream";
@@ -150,7 +150,7 @@ export async function writeTemplateContextArchive(
   local: LocalContext,
   out: Writable,
 ): Promise<{ sha256: string; sizeBytes: number }> {
-  const entries = await collectContextEntries(local);
+  const { root, entries } = await collectContextEntries(local);
   const hash = createHash("sha256");
   let sizeBytes = 0;
   const tap = new Transform({
@@ -162,15 +162,15 @@ export async function writeTemplateContextArchive(
       callback(null, chunk);
     },
   });
-  await pipeline(Readable.from(tarBlocks(entries)), createGzip(), tap, out);
+  await pipeline(Readable.from(tarBlocks(root, entries)), createGzip(), tap, out);
   return { sha256: hash.digest("hex"), sizeBytes };
 }
 
-async function* tarBlocks(entries: ContextEntry[]): AsyncGenerator<Buffer> {
+async function* tarBlocks(root: string, entries: ContextEntry[]): AsyncGenerator<Buffer> {
   for (const entry of entries) {
     yield* tarHeader(entry);
     if (entry.kind !== "file") continue;
-    const file = await open(entry.source, "r");
+    const file = await openContextFile(root, entry);
     try {
       let remaining = entry.size;
       while (remaining > 0) {
@@ -187,6 +187,29 @@ async function* tarBlocks(entries: ContextEntry[]): AsyncGenerator<Buffer> {
     if (pad) yield Buffer.alloc(pad);
   }
   yield Buffer.alloc(BLOCK * 2);
+}
+
+/** Checks the file after opening it, because a directory on its path can become a link after the walk. */
+async function openContextFile(root: string, entry: ContextEntry): Promise<FileHandle> {
+  const file = await open(entry.source, "r");
+  try {
+    const resolved = await realpath(entry.source);
+    if (isWithinContext(root, resolved)) {
+      const [opened, current] = await Promise.all([file.stat({ bigint: true }), lstat(resolved, { bigint: true })]);
+      if (opened.dev === current.dev && opened.ino === current.ino) return file;
+    }
+  } catch {
+    // Reported below: a path that cannot be resolved again has changed.
+  }
+  await file.close();
+  throw new SandboxError(
+    `archive ${entry.name}: it changed while the build context was read, or it is now outside the build context`,
+  );
+}
+
+function isWithinContext(root: string, resolved: string): boolean {
+  const relative = path.relative(root, resolved);
+  return !path.isAbsolute(relative) && !escapesContext(relative.split(path.sep).join("/"));
 }
 
 function tarHeader(entry: ContextEntry): Buffer[] {
@@ -281,10 +304,11 @@ function writeOctal(header: Buffer, value: number, offset: number, width: number
   header.write(`${value.toString(8).padStart(width - 1, "0")}\x00`, offset, width, "ascii");
 }
 
-async function collectContextEntries(local: LocalContext): Promise<ContextEntry[]> {
-  const root = path.resolve(local.dir || ".");
-  const info = await stat(root).catch(() => undefined);
-  if (!info?.isDirectory()) throw new SandboxError(`build context ${root} is not a directory`);
+async function collectContextEntries(local: LocalContext): Promise<{ root: string; entries: ContextEntry[] }> {
+  const dir = path.resolve(local.dir || ".");
+  const info = await stat(dir).catch(() => undefined);
+  if (!info?.isDirectory()) throw new SandboxError(`build context ${dir} is not a directory`);
+  const root = await realpath(dir);
 
   const rules: string[] = [];
   for (const name of [".dockerignore", ".luxorignore"]) {
@@ -303,7 +327,8 @@ async function collectContextEntries(local: LocalContext): Promise<ContextEntry[
       throw new SandboxError(`copy source ${JSON.stringify(raw)} matches no files in ${root} after ignore rules`);
     }
   }
-  return [...entries.values()].sort((a, b) => Buffer.compare(Buffer.from(a.name), Buffer.from(b.name)));
+  const sorted = [...entries.values()].sort((a, b) => Buffer.compare(Buffer.from(a.name), Buffer.from(b.name)));
+  return { root, entries: sorted };
 }
 
 function contextHasPath(entries: Map<string, ContextEntry>, src: string): boolean {
@@ -329,6 +354,12 @@ async function walkContextSource(
     await lstat(start);
   } catch {
     throw new SandboxError(`copy source ${JSON.stringify(src)} is not in the build context ${root}`);
+  }
+  // The walk never follows links, but opening start follows any link among its parent directories.
+  if (src !== "." && !isWithinContext(root, await realpath(path.dirname(start)))) {
+    throw new SandboxError(
+      `copy source ${JSON.stringify(src)} goes through a symlink that points outside the build context`,
+    );
   }
   await visit(start);
 

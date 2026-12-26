@@ -697,7 +697,7 @@ const template = await sandbox.createTemplate({
 });
 ```
 
-Without `withGitContext`, `copy` sources are read from the current directory. `withLocalContext({ dir, paths, ignore })` picks another directory, and only the copied paths are uploaded, minus anything matched by the directory's `.dockerignore`, `.luxorignore` or `ignore` rules. A workspace reuses an uploaded archive by its SHA-256 digest. Different SDKs can produce different archives for the same files and upload them separately. `uploadTemplateContext` uploads ahead of time and `withUploadedContext(sha256)` reuses the result.
+Without `withGitContext`, `copy` sources are read from the current directory. `withLocalContext({ dir, paths, ignore })` picks another directory, and only the copied paths are uploaded, minus anything matched by the directory's `.dockerignore`, `.luxorignore` or `ignore` rules. A workspace reuses an uploaded archive by its SHA-256 digest. Different SDKs can produce different archives for the same files and upload them separately. The directory may itself be a symlink, but symlinks in it that lead outside are refused. `uploadTemplateContext` uploads ahead of time and `withUploadedContext(sha256)` reuses the result.
 
 ```typescript
 const appSpec = new TemplateSpec()

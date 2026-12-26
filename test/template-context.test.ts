@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
@@ -225,6 +225,105 @@ describe("template build context archive", () => {
     [["a.b"], "axb", false],
   ])("ignore rules %j exclude %s: %s", (rules, name, want) => {
     expect(newIgnoreMatcher(rules).excludes(name)).toBe(want);
+  });
+
+  function writeLinkedContext(): string {
+    const base = writeContextFiles({
+      "outside/secret.txt": "secret",
+      "outside/sub/secret.txt": "secret",
+      "context-sibling/secret.txt": "secret",
+      "context/data/file.txt": "f",
+      "context/data/sub/deep.txt": "d",
+      "context/a/b/keep.txt": "k",
+    });
+    const dir = path.join(base, "context");
+    const links = {
+      absolute: path.join(base, "outside"),
+      relative: "../outside",
+      chain: "hop",
+      hop: "relative",
+      "a/nested": path.join(base, "outside"),
+      "a/up": "b/../../..",
+      file: path.join(base, "outside/secret.txt"),
+      sibling: "../context-sibling",
+      inside: "data",
+      "inside-chain": "inside",
+      "a/inside-up": "../data",
+      "inside-abs": path.join(dir, "data"),
+      "data/file-ref": "file.txt",
+      "../context-link": dir,
+    };
+    for (const [name, target] of Object.entries(links)) symlinkSync(target, path.join(dir, name));
+    return dir;
+  }
+
+  it.each([
+    "absolute/secret.txt",
+    "absolute/sub",
+    "relative/secret.txt",
+    "chain/secret.txt",
+    "a/nested/secret.txt",
+    "a/up/outside/secret.txt",
+    "file",
+    "absolute",
+    "sibling/secret.txt",
+  ])("rejects a source that leaves the context through a link: %s", async (source) => {
+    await expect(archiveContext({ dir: writeLinkedContext(), paths: [source] })).rejects.toThrow(
+      "outside the build context",
+    );
+  });
+
+  it.each([
+    ["inside/file.txt", ["inside/", "inside/file.txt"]],
+    ["inside/sub", ["inside/", "inside/sub/", "inside/sub/deep.txt"]],
+    ["inside-chain/file.txt", ["inside-chain/", "inside-chain/file.txt"]],
+    ["a/inside-up/file.txt", ["a/", "a/inside-up/", "a/inside-up/file.txt"]],
+    ["inside-abs/file.txt", ["inside-abs/", "inside-abs/file.txt"]],
+    ["inside", ["inside"]],
+    ["data", ["data/", "data/file-ref", "data/file.txt", "data/sub/", "data/sub/deep.txt"]],
+  ])("follows links that stay inside the context: %s", async (source, want) => {
+    const dir = writeLinkedContext();
+    for (const root of [dir, path.join(dir, "../context-link")]) {
+      const { data } = await archiveContext({ dir: root, paths: [source] });
+      expect(archiveEntries(data).map((entry) => entry.name)).toEqual(want);
+    }
+  });
+
+  it.each(["data", "data/z.txt"])("rejects a path that becomes a link during the upload: %s", async (swapped) => {
+    const base = writeContextFiles({
+      "outside/data/a.bin": "secret",
+      "outside/data/z.txt": "secret",
+      "context/data/z.txt": "public",
+    });
+    const dir = path.join(base, "context");
+    writeFileSync(path.join(dir, "data/a.bin"), randomBytes(4 << 20));
+    let done = false;
+    const out = new Writable({
+      write(_chunk, _encoding, callback) {
+        if (!done) {
+          done = true;
+          renameSync(path.join(dir, swapped), path.join(dir, "moved"));
+          symlinkSync(path.join(base, "outside", swapped), path.join(dir, swapped));
+        }
+        callback();
+      },
+    });
+
+    await expect(writeTemplateContextArchive({ dir, paths: ["data"] }, out)).rejects.toThrow(
+      "outside the build context",
+    );
+  });
+
+  it("accepts a context root that is a link", async () => {
+    const dir = path.join(writeLinkedContext(), "../context-link");
+    const { data } = await archiveContext({ dir, paths: ["."], ignore: ["*", "!data"] });
+    expect(archiveEntries(data).map((entry) => entry.name)).toEqual([
+      "data/",
+      "data/file-ref",
+      "data/file.txt",
+      "data/sub/",
+      "data/sub/deep.txt",
+    ]);
   });
 
   it.each([
