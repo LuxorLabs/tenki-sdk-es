@@ -226,6 +226,8 @@ export interface DetachVolumeOptions {
   /** Unplug an attached volume even if the guest cannot unmount it (writes it has not flushed are lost).
    * Never releases a SYNC_PENDING attachment: wait for sync back to finish or request operator recovery. */
   force?: boolean;
+  /** How long to wait for the detach to finish (default 2 minutes); detachVolume rejects with
+   * VolumeDetachWaitTimeoutError when it runs out. 0 returns as soon as the detach is accepted. */
   waitTimeoutMs?: number;
   signal?: AbortSignal;
 }

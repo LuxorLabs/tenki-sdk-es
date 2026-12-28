@@ -38,6 +38,7 @@ import {
   TemplateRuntimeFailedError,
   terminalDataPlaneNotReadyError,
   UnavailableError,
+  VolumeDetachWaitTimeoutError,
 } from "./errors.js";
 import {
   chunkedSource,
@@ -1484,11 +1485,18 @@ export class Session implements SessionHandle, AsyncDisposable {
     if (waitTimeout > 0) {
       const deadline = Date.now() + waitTimeout;
       let attempt = 0;
-      while (Date.now() < deadline) {
+      for (;;) {
         options?.signal?.throwIfAborted();
         await this.refresh();
+        options?.signal?.throwIfAborted();
         if (this.isVolumeDetached(volumeId)) break;
-        await sleep(pollBackoffMs(attempt), options?.signal);
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new VolumeDetachWaitTimeoutError(
+            `timeout waiting for volume ${volumeId} to detach from session ${this.id}; the detach is still in progress, call refresh() to see when it finishes`,
+          );
+        }
+        await sleep(Math.min(pollBackoffMs(attempt), remaining), options?.signal);
         attempt++;
       }
     }

@@ -247,6 +247,7 @@ export {
   SnapshotNotDurableError,
   ResumeFailedError,
   ResumeWaitTimeoutError,
+  VolumeDetachWaitTimeoutError,
   PauseFailedError,
   InvalidTemplateSpecError,
   TemplateSpecValidationError,

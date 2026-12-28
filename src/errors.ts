@@ -158,6 +158,10 @@ export class ResumeFailedError extends SandboxError {
 export class ResumeWaitTimeoutError extends SandboxError {
   name = "ResumeWaitTimeoutError";
 }
+/** The detach is still in progress; refresh the session to see when the volume is DETACHED. */
+export class VolumeDetachWaitTimeoutError extends SandboxError {
+  name = "VolumeDetachWaitTimeoutError";
+}
 export class PauseFailedError extends SandboxError {
   name = "PauseFailedError";
 }

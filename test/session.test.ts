@@ -14,6 +14,7 @@ import {
   SessionTerminatedError,
   UnauthorizedError,
   UnavailableError,
+  VolumeDetachWaitTimeoutError,
 } from "../src/errors.js";
 import {
   CreateSessionCredentialResponseSchema,
@@ -244,6 +245,86 @@ describe("Session streaming", () => {
     expect((session as any).isVolumeDetached("vol-1")).toBe(false);
     session.volumeMounts[1]!.state = "DETACHED";
     expect((session as any).isVolumeDetached("vol-1")).toBe(true);
+  });
+
+  describe("detachVolume", () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    function makeDetachSession(state: () => string) {
+      const rpcClient = {
+        ...makeRpcClient(),
+        detachVolume: vi.fn(async () => ({})),
+        getSession: vi.fn(async () =>
+          create(GetSessionResponseSchema, {
+            session: create(SandboxSessionSchema, {
+              id: "session-1",
+              state: SessionState.RUNNING,
+              volumeAttachments: [{ volumeId: "vol-1", mountPath: "/data", state: state() }],
+            }),
+          }),
+        ),
+      };
+      const session = makeSession(rpcClient, makeDataPlaneRunClient());
+      session.volumeMounts = [{ volumeId: "vol-1", mountPath: "/data", state: "ATTACHED" }];
+      return { rpcClient, session };
+    }
+
+    it("rejects at the deadline and keeps the mount when the detach does not finish in time", async () => {
+      vi.useFakeTimers();
+      const start = Date.now();
+      const { session } = makeDetachSession(() => "SYNC_PENDING");
+
+      const rejected = expect(session.detachVolume("vol-1", { waitTimeoutMs: 3_000 })).rejects.toThrow(
+        "timeout waiting for volume vol-1 to detach from session session-1",
+      );
+      const typed = expect(session.detachVolume("vol-1", { waitTimeoutMs: 3_000 })).rejects.toBeInstanceOf(
+        VolumeDetachWaitTimeoutError,
+      );
+      await vi.advanceTimersByTimeAsync(3_000);
+      await rejected;
+      await typed;
+
+      expect(Date.now() - start).toBe(3_000);
+      expect(session.volumeMounts).toMatchObject([{ volumeId: "vol-1", state: "SYNC_PENDING" }]);
+    });
+
+    it("accepts a detach that finishes during the last sleep", async () => {
+      vi.useFakeTimers();
+      const start = Date.now();
+      const { session } = makeDetachSession(() => (Date.now() - start >= 3_000 ? "DETACHED" : "SYNC_PENDING"));
+
+      const detached = session.detachVolume("vol-1", { waitTimeoutMs: 3_000 });
+      await vi.advanceTimersByTimeAsync(3_000);
+      await detached;
+
+      expect(Date.now() - start).toBe(3_000);
+      expect(session.volumeMounts).toEqual([]);
+    });
+
+    it("rejects with the abort reason when the caller aborts during a poll", async () => {
+      const controller = new AbortController();
+      const { session } = makeDetachSession(() => {
+        controller.abort(new Error("caller gave up"));
+        return "DETACHED";
+      });
+
+      await expect(session.detachVolume("vol-1", { waitTimeoutMs: 3_000, signal: controller.signal })).rejects.toThrow(
+        "caller gave up",
+      );
+
+      expect(session.volumeMounts).toMatchObject([{ volumeId: "vol-1", state: "DETACHED" }]);
+    });
+
+    it("does not wait when waitTimeoutMs is 0", async () => {
+      const { rpcClient, session } = makeDetachSession(() => "SYNC_PENDING");
+
+      await session.detachVolume("vol-1", { waitTimeoutMs: 0 });
+
+      expect(rpcClient.getSession).not.toHaveBeenCalled();
+      expect(session.volumeMounts).toEqual([]);
+    });
   });
 
   it("sends Run without a separate readiness Stat", async () => {
