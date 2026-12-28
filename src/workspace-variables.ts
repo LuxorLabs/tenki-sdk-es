@@ -3,7 +3,7 @@ import { ConnectError, type Client, type Code } from "@connectrpc/connect";
 
 import type * as secretsPb from "./internal/proto/tenki/cloud/workspace/v1beta1/secrets_pb.js";
 import * as pb from "./internal/proto/tenki/cloud/workspace/v1beta1/variables_pb.js";
-import { checkRepository, type SecretRepositoryPageOptions } from "./workspace-secrets.js";
+import { checkEnvironment, checkRepository, type SecretRepositoryPageOptions } from "./workspace-secrets.js";
 
 /** A failed variable RPC, with the server's message and status. */
 export class WorkspaceVariableError extends Error {
@@ -31,6 +31,7 @@ export interface WorkspaceVariable {
   value: string;
   /** Repository (owner/name) whose CI jobs get the variable; undefined for a workspace variable. */
   repository?: string;
+  environment?: string;
   /** One-line note for the people who manage the variable; undefined when there is none. */
   description?: string;
   createdAt?: Date;
@@ -39,6 +40,8 @@ export interface WorkspaceVariable {
 export interface CreateVariableOptions {
   /** Gives the variable only to CI jobs in this connected repository (owner/name); omit for a workspace variable. */
   repository?: string;
+  /** Only jobs approved for this CI environment receive the value. Requires `repository`. */
+  environment?: string;
   description?: string;
 }
 /** Changes only what is set, at least one field. The name cannot change. */
@@ -57,6 +60,8 @@ export interface ListVariablesOptions {
   /** Omitted lists workspace and repository variables; `repository`, with or without "repository", narrows to one repository. */
   availability?: VariableAvailability;
   repository?: string;
+  /** Filter by CI environment within `repository`. */
+  environment?: string;
 }
 
 /** protobuf-es would send a non-string as "" or "[object Object]" and replace lone surrogates with U+FFFD. */
@@ -73,6 +78,7 @@ function variable(v: pb.Variable | undefined): WorkspaceVariable {
     name: v.name,
     value: v.value,
     repository: v.repository || undefined,
+    environment: v.environment || undefined,
     description: v.description || undefined,
     createdAt: v.createdAt && timestampDate(v.createdAt),
     updatedAt: v.updatedAt && timestampDate(v.updatedAt),
@@ -108,11 +114,12 @@ export class Variables {
   ) {}
   /** With `repository`, only CI jobs in that connected repository get it, in place of a workspace variable with the same name. */
   async create(name: string, value: string, options: CreateVariableOptions = {}): Promise<WorkspaceVariable> {
-    const { repository = "", description = "" } = options;
+    const { repository = "", environment = "", description = "" } = options;
+    checkEnvironment(environment, repository);
     if (repository) checkRepository(repository);
     checkValue(value);
     const response = await this.rpc
-      .createVariable({ workspaceId: this.workspaceId, name, value, repository, description })
+      .createVariable({ workspaceId: this.workspaceId, name, value, repository, environment, description })
       .catch(throwVariableError);
     return variable(response.variable);
   }
@@ -146,6 +153,7 @@ export class Variables {
     return variable(response.variable);
   }
   async list(options: ListVariablesOptions = {}): Promise<{ variables: WorkspaceVariable[]; nextCursor: string }> {
+    checkEnvironment(options.environment, options.repository);
     const availability = variableAvailability(options.availability, options.repository);
     const response = await this.rpc
       .listVariables({
@@ -154,6 +162,7 @@ export class Variables {
         cursor: options.cursor,
         availability,
         repository: options.repository,
+        environment: options.environment,
       })
       .catch(throwVariableError);
     return { variables: response.variables.map(variable), nextCursor: response.nextCursor };

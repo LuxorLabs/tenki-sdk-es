@@ -56,6 +56,7 @@ describe("workspace variables", () => {
               value,
               repository,
               description,
+              environment: request.environment,
               createdAt: timestampFromDate(createdAt),
             },
           };
@@ -64,6 +65,7 @@ describe("workspace variables", () => {
       async (client) => {
         const scoped = await client.variables.create("API_URL", "https://api.acme.dev", {
           repository: "acme/web",
+          environment: "staging",
           description: "Staging API",
         });
         const empty = await client.variables.create("EMPTY", "");
@@ -73,6 +75,7 @@ describe("workspace variables", () => {
           name: "API_URL",
           value: "https://api.acme.dev",
           repository: "acme/web",
+          environment: "staging",
           description: "Staging API",
         });
         expect(requests[1]).toMatchObject({ name: "EMPTY", value: "", repository: "", description: "" });
@@ -82,6 +85,7 @@ describe("workspace variables", () => {
           name: "API_URL",
           value: "https://api.acme.dev",
           repository: "acme/web",
+          environment: "staging",
           description: "Staging API",
           createdAt,
           updatedAt: undefined,
@@ -133,11 +137,25 @@ describe("workspace variables", () => {
     };
     const loneSurrogate = `a${String.fromCharCode(0xdc80)}b`;
     await withServer({ createVariable: count, updateVariable: count, listVariables: count }, async (client) => {
+      await expect(client.variables.create("API_URL", "x", { environment: "staging" })).rejects.toThrow(
+        "environment requires a repository",
+      );
       await expect(client.variables.create("API_URL", "x", { repository: "acme" })).rejects.toThrow("owner/name");
       await expect(
         client.variables.update("variable-1", { availability: "workspace", repository: "acme/web" }),
       ).rejects.toThrow("cannot be combined");
       await expect(client.variables.update("variable-1", { availability: "repository" })).rejects.toThrow("owner/name");
+      await expect(client.variables.list({ environment: "staging" })).rejects.toThrow(
+        "environment requires a repository",
+      );
+      for (const environment of ["  ", " prod", "prod\t"]) {
+        const options = { repository: "acme/api", environment };
+        await expect(client.variables.create("API_URL", "x", options)).rejects.toThrow("whitespace");
+        await expect(client.variables.list(options)).rejects.toThrow("whitespace");
+      }
+      await expect(client.variables.list({ repository: " acme/api", environment: "prod" })).rejects.toThrow(
+        "owner/name",
+      );
       await expect(client.variables.list({ availability: "everywhere" as never })).rejects.toThrow("availability");
       await expect(client.variables.create("API_URL", loneSurrogate)).rejects.toThrow("UTF-8");
       await expect(client.variables.update("variable-1", { value: loneSurrogate })).rejects.toThrow("UTF-8");
@@ -185,18 +203,25 @@ describe("workspace variables", () => {
         listVariables(request) {
           requests.push(request);
           return {
-            variables: [{ id: "variable-1", name: "API_URL", value: "b", repository: "acme/web" }],
+            variables: [
+              { id: "variable-1", name: "API_URL", value: "b", repository: "acme/web", environment: "staging" },
+            ],
             nextCursor: "next",
           };
         },
       },
       async (client) => {
-        const page = await client.variables.list({ repository: "acme/web", pageSize: 2, cursor: "current" });
+        const page = await client.variables.list({
+          repository: "acme/web",
+          environment: "staging",
+          pageSize: 2,
+          cursor: "current",
+        });
         await client.variables.list();
         await client.variables.list({ availability: "workspace" });
 
         expect(page).toMatchObject({
-          variables: [{ id: "variable-1", value: "b", repository: "acme/web" }],
+          variables: [{ id: "variable-1", value: "b", repository: "acme/web", environment: "staging" }],
           nextCursor: "next",
         });
         expect(requests[0]).toMatchObject({
@@ -205,6 +230,7 @@ describe("workspace variables", () => {
           cursor: "current",
           availability: pb.VariableAvailability.REPOSITORY,
           repository: "acme/web",
+          environment: "staging",
         });
         expect(requests[1]).toMatchObject({ availability: pb.VariableAvailability.UNSPECIFIED, repository: "" });
         expect(requests[2]).toMatchObject({ availability: pb.VariableAvailability.WORKSPACE });

@@ -27,7 +27,14 @@ describe("workspace secrets wire contract", () => {
             createSecret(request, context) {
               expect(context.requestHeader.get("authorization")).toBe("Bearer tk_test");
               requests.push(request);
-              return { secret: { ...secret, repository: request.repository, description: request.description } };
+              return {
+                secret: {
+                  ...secret,
+                  repository: request.repository,
+                  environment: request.environment,
+                  description: request.description,
+                },
+              };
             },
             updateSecret(request) {
               requests.push(request);
@@ -98,6 +105,7 @@ describe("workspace secrets wire contract", () => {
       await client.secrets.delete("secret", { expectedRevision: 2, requestId: "00000000-0000-4000-8000-000000000005" });
       const scoped = await client.secrets.create("SCOPED", value, {
         repository: "acme/api",
+        environment: "staging",
         description: "Deploy token",
         requestId: "00000000-0000-4000-8000-000000000007",
       });
@@ -127,12 +135,16 @@ describe("workspace secrets wire contract", () => {
         name: "SCOPED",
         value,
         repository: "acme/api",
+        environment: "staging",
         description: "Deploy token",
         requestId: "00000000-0000-4000-8000-000000000007",
       });
       expect(result.repository).toBeUndefined();
       expect(result.description).toBeUndefined();
-      expect(scoped).toMatchObject({ repository: "acme/api", description: "Deploy token" });
+      expect(scoped).toMatchObject({ repository: "acme/api", environment: "staging", description: "Deploy token" });
+      await expect(client.secrets.create("TOKEN", value, { environment: "staging" })).rejects.toThrow(
+        "environment requires a repository",
+      );
       for (const repository of ["acme", "acme/api/extra", "/api"]) {
         await expect(client.secrets.create("TOKEN", value, { repository })).rejects.toThrow("owner/name");
       }
@@ -149,7 +161,12 @@ describe("workspace secrets wire contract", () => {
         repository: "acme/web",
       });
       await client.secrets.update("secret", { expectedRevision: 2, availability: "workspace" });
-      await client.secrets.list({ availability: "repository", repository: "acme/api", cursor: "current" });
+      await client.secrets.list({
+        availability: "repository",
+        repository: "acme/api",
+        environment: "staging",
+        cursor: "current",
+      });
       expect(requests[13]).toMatchObject({
         description: "",
         availability: pb.SecretAvailability.REPOSITORY,
@@ -160,6 +177,7 @@ describe("workspace secrets wire contract", () => {
       expect(requests[15]).toMatchObject({
         availability: pb.SecretAvailability.REPOSITORY,
         repository: "acme/api",
+        environment: "staging",
         cursor: "current",
       });
       await expect(
@@ -173,6 +191,9 @@ describe("workspace secrets wire contract", () => {
       expect(requests[17]).toMatchObject({ availability: pb.SecretAvailability.REPOSITORY, repository: "acme/web" });
       await expect(client.secrets.update("secret", { expectedRevision: 2, repository: "acme" })).rejects.toThrow(
         "owner/name",
+      );
+      await expect(client.secrets.list({ environment: "staging" })).rejects.toThrow(
+        "environment requires a repository",
       );
       await expect(client.secrets.list({ repository: "acme" })).rejects.toThrow("owner/name");
       await expect(

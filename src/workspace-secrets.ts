@@ -30,6 +30,7 @@ export interface WorkspaceSecret {
   name: string;
   /** Repository (owner/name) whose CI jobs get the secret; undefined for a workspace secret. */
   repository?: string;
+  environment?: string;
   /** One-line note for the people who manage the secret; undefined when there is none. */
   description?: string;
   activeVersion: number;
@@ -52,6 +53,8 @@ export interface CreateSecretOptions {
   requestId?: string;
   /** Gives the secret only to CI jobs in this connected repository (owner/name); omit for a workspace secret. */
   repository?: string;
+  /** Only jobs approved for this CI environment receive the value. Requires `repository`. */
+  environment?: string;
   description?: string;
 }
 /**
@@ -76,6 +79,8 @@ export interface ListSecretsOptions extends SecretPageOptions {
   /** Omitted lists workspace and repository secrets; `repository`, with or without "repository", narrows to one repository. */
   availability?: SecretAvailability;
   repository?: string;
+  /** Filter by CI environment within `repository`. */
+  environment?: string;
 }
 export interface SecretRepositoryPageOptions extends SecretPageOptions {
   /** Case-insensitive substring match on the full name. */
@@ -89,6 +94,7 @@ function metadata(secret: pb.Secret | undefined): WorkspaceSecret {
     workspaceId: secret.workspaceId,
     name: secret.name,
     repository: secret.repository || undefined,
+    environment: secret.environment || undefined,
     description: secret.description || undefined,
     activeVersion: secret.activeVersion,
     revision: secret.revision,
@@ -99,8 +105,15 @@ function metadata(secret: pb.Secret | undefined): WorkspaceSecret {
   };
 }
 
+export function checkEnvironment(environment?: string, repository?: string): void {
+  if (environment && !repository) throw new Error("environment requires a repository");
+  if (environment && environment.trim() !== environment) {
+    throw new Error("environment must not have leading or trailing whitespace");
+  }
+}
+
 export function checkRepository(repository: string): void {
-  if (!/^[^/]+\/[^/]+$/.test(repository)) {
+  if (repository.trim() !== repository || !/^[^/]+\/[^/]+$/.test(repository)) {
     throw new Error(`repository must be owner/name, got ${JSON.stringify(repository)}`);
   }
 }
@@ -139,8 +152,10 @@ export class Secrets {
     const {
       requestId = randomUUID(),
       repository = "",
+      environment = "",
       description = "",
     } = typeof options === "string" ? { requestId: options } : options;
+    checkEnvironment(environment, repository);
     if (repository) checkRepository(repository);
     try {
       return metadata(
@@ -152,6 +167,7 @@ export class Secrets {
               value,
               requestId,
               repository,
+              environment,
               description,
             }),
           )
@@ -189,6 +205,7 @@ export class Secrets {
     }
   }
   async list(options: ListSecretsOptions = {}): Promise<{ secrets: WorkspaceSecret[]; nextCursor: string }> {
+    checkEnvironment(options.environment, options.repository);
     const availability = secretAvailability(options.availability, options.repository);
     try {
       const response = await this.rpc.listSecrets({ ...options, workspaceId: this.workspaceId, availability });
