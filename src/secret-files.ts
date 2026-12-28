@@ -10,9 +10,7 @@ export interface RuntimeSecretReference {
   placeholder?: boolean;
 }
 export type RuntimeSecretFile = { path: string } & (
-  | { raw: RuntimeSecretReference }
-  | { source: string }
-  | { content: string }
+  { raw: RuntimeSecretReference } | { source: string } | { content: string }
 );
 
 export function secretFileToProto(file: RuntimeSecretFile): ProtoFile {

@@ -108,7 +108,7 @@ function archiveEntries(data: Buffer): TarEntry[] {
   const tar = gunzipSync(data);
   const entries: TarEntry[] = [];
   let pax: Record<string, string> = {};
-  for (let offset = 0; offset < tar.length; ) {
+  for (let offset = 0; offset < tar.length;) {
     const block = tar.subarray(offset, offset + 512);
     offset += 512;
     if (block.every((byte) => byte === 0)) break;

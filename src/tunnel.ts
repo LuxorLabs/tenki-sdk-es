@@ -18,13 +18,7 @@ export interface HostPortTunnelOptions {
 }
 
 export type TunnelTerminationReason =
-  | "sdk_closed"
-  | "host_closed"
-  | "host_error"
-  | "engine_terminated"
-  | "engine_draining"
-  | "transport_error"
-  | "timeout";
+  "sdk_closed" | "host_closed" | "host_error" | "engine_terminated" | "engine_draining" | "transport_error" | "timeout";
 
 export interface HostPortTunnelTermination {
   reason: TunnelTerminationReason;
