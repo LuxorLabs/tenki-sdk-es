@@ -452,6 +452,20 @@ const entries = await session.fs.list("/tmp");
 await session.fs.remove("/tmp/example");
 ```
 
+### Upload reliability
+
+On supported sandboxes, `fs.writeStream`, `writeFileStream`, and `writeFile` above 32 MiB
+retry interrupted parts within the same upload. This applies to default-user writes that
+replace the file. The sandbox publishes the file once all parts arrive.
+
+The client defaults are `uploadIdleTimeoutMs: 30000` and `uploadRetries: 2`.
+Retries wait 0.5 s, then twice as long each time, up to 5 s. Set retries to zero to disable automatic retries. An upload that stops making progress
+while it sends data or waits for the sandbox raises `UploadStalledError`; time spent waiting for your next
+chunk from the source stream does not count. If the session reaches its lifetime during the upload,
+the SDK reports `UploadSessionExpiredError`. Uploads do not extend the session lifetime.
+While the SDK waits for the sandbox to acknowledge data it has sent, the idle timeout also
+allows for the size of that data, so a slow connection does not count as a stall.
+
 ### Disk space
 
 The root disk defaults to 5 GiB and holds the base image as well as your work, so a fresh

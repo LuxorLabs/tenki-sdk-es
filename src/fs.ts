@@ -1,12 +1,15 @@
+import { setImmediate } from "node:timers/promises";
 import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
 
 import {
   ensureFullWrite,
   FileNotFoundError,
   IncompleteWriteError,
   mapError,
-  mapWriteError,
   StreamClosedError,
+  UploadSessionExpiredError,
+  UploadStalledError,
 } from "./errors.js";
 import {
   ListRequestSchema,
@@ -24,10 +27,10 @@ import {
   type ListResponse,
   type ReadFileStreamResponse,
   type StatResponse,
-  type WriteFileStreamRequest,
   type WriteFileStreamResponse,
 } from "./internal/proto/tenki/sandbox/v1/sandbox_pb.js";
 import type { Session } from "./session.js";
+import { uploadRequest, withUploadIdleTimeout, type UploadActivity } from "./upload.js";
 
 type DataPlaneClient = Awaited<ReturnType<Session["requireDataPlane"]>>;
 
@@ -52,7 +55,11 @@ export interface ReadStreamOptions extends FileUserOptions {
   chunkBytes?: number;
 }
 
-export interface WriteStreamOptions extends FileUserOptions {
+export interface WriteFileOptions extends FileUserOptions {
+  signal?: AbortSignal;
+}
+
+export interface WriteStreamOptions extends WriteFileOptions {
   mode?: number;
   truncate?: boolean;
   sync?: boolean;
@@ -100,7 +107,12 @@ export async function readFileStream(
 }
 
 const PARALLEL_LANES = 8;
-const PARALLEL_MIN_PART_BYTES = 8 * 1024 * 1024;
+// A stream sends small parts so that each of its connections always has another part queued.
+const STREAM_PART_BYTES = 4 * 1024 * 1024;
+const STREAM_LANES = 3;
+// Bounds the parts one stream holds: the one being filled and the ones being sent.
+const STREAM_PART_BUFFERS = 8;
+const UPLOAD_PART_BYTES = 8 * 1024 * 1024;
 const WRITE_STREAM_CHUNK_BYTES = 1024 * 1024;
 // Larger files are read over one stream instead of allocating the size the sandbox reports up front.
 const PARALLEL_READ_MAX_BYTES = 1024 * 1024 * 1024;
@@ -116,7 +128,7 @@ export function parallelRange(size: number, lanes: number, lane: number) {
 }
 
 function parallelLaneCount(size: number): number {
-  return Math.max(1, Math.min(PARALLEL_LANES, Math.ceil(size / PARALLEL_MIN_PART_BYTES)));
+  return Math.max(1, Math.min(PARALLEL_LANES, Math.ceil(size / UPLOAD_PART_BYTES)));
 }
 
 // Reads a file of `size` bytes as byte ranges over several data-plane connections at once. Returns
@@ -171,7 +183,42 @@ export async function readFileParallel(session: Session, path: string, size: num
   return content;
 }
 
-const RPC_DONE = Symbol("rpc-done");
+export async function largeWriteTarget(
+  session: Session,
+  path: string,
+  user = "",
+  caller?: AbortSignal,
+): Promise<{ mode: number; parallel: boolean; resumable: boolean }> {
+  const request = create(StatRequestSchema, { sessionId: session.id, path, user });
+  const dataPlane = await uploadRequest(session, caller, () => session.requireDataPlane(), "readiness");
+  const stat = await uploadRequest(
+    session,
+    caller,
+    async (signal) => {
+      try {
+        return (
+          await dataPlane.stat?.(create(SandboxSessionDataPlaneServiceStatRequestSchema, { request }), { signal })
+        )?.response;
+      } catch (err) {
+        if (err instanceof ConnectError) {
+          // Older guests classify a missing parent as a path check failure.
+          const missingParent =
+            err.code === Code.PermissionDenied &&
+            /path_escape: (?:no such file or directory|lstat .*: no such file or directory$)/is.test(err.rawMessage);
+          if (missingParent || err.code === Code.Unimplemented || mapError(err) instanceof FileNotFoundError)
+            return undefined;
+        }
+        throw err;
+      }
+    },
+    "retry",
+  );
+  return {
+    mode: !stat?.exists || stat.isDir ? 0o644 : stat.mode & 0o777,
+    parallel: stat?.supportsParallelFileWrites ?? false,
+    resumable: stat?.supportsResumableFileWrites ?? false,
+  };
+}
 
 export async function writeFileStream(
   session: Session,
@@ -179,12 +226,102 @@ export async function writeFileStream(
   data: ReadableStream<Uint8Array>,
   options?: WriteStreamOptions,
 ): Promise<void> {
-  if (options?.user) await session.requireFileUser(options.user);
-  await streamWrite(await session.requireDataPlane(), session.id, path, data, options, undefined, undefined);
+  const caller = options?.signal;
+  try {
+    caller?.throwIfAborted();
+    if (options?.user) await uploadRequest(session, caller, () => session.requireFileUser(options.user), "readiness");
+    const negotiate = !options?.user && !options?.privileged && options?.truncate !== false;
+    const resumable = negotiate && (await largeWriteTarget(session, path, "", caller)).resumable;
+    const client = await uploadRequest(session, caller, () => session.requireDataPlane(), "readiness");
+    if (!resumable) {
+      await streamWrite(client, session, path, data, options);
+      return;
+    }
+    const reader = data.getReader();
+    const uploadId = crypto.randomUUID();
+    const failure = new AbortController();
+    const signal = caller ? AbortSignal.any([caller, failure.signal]) : failure.signal;
+    const activity: UploadActivity = { at: 0 };
+    const buffers: Uint8Array[] = [];
+    const sending = new Set<Promise<void>>();
+    let lanes: DataPlaneClient[] | undefined;
+    let offset = 0n;
+    let remaining: Uint8Array = new Uint8Array(0);
+
+    // Reading the caller's source is not upload progress, so only the parts in flight run the idle timer.
+    async function fill(buffer: Uint8Array): Promise<number> {
+      return withUploadIdleTimeout(signal, undefined, async (aborted) => {
+        let used = 0;
+        while (used < buffer.byteLength) {
+          if (remaining.byteLength === 0) {
+            const next = await reader.read();
+            aborted.throwIfAborted();
+            if (next.done) break;
+            remaining = next.value;
+            if (!remaining.byteLength) {
+              await setImmediate(undefined, { signal: aborted });
+              continue;
+            }
+          }
+          const count = Math.min(buffer.byteLength - used, remaining.byteLength);
+          buffer.set(remaining.subarray(0, count), used);
+          remaining = remaining.subarray(count);
+          used += count;
+        }
+        return used;
+      });
+    }
+
+    async function send(lane: DataPlaneClient, part: Uint8Array, at: bigint, finishUpload: boolean): Promise<void> {
+      const response = await streamWrite(
+        lane,
+        session,
+        path,
+        part,
+        { ...options, signal },
+        { uploadId, offset: at, totalSize: 0n, resumable: true, finishUpload },
+        activity,
+      );
+      if (response?.committed !== finishUpload) {
+        throw new IncompleteWriteError(`write incomplete: ${path}: unexpected upload commit state`);
+      }
+    }
+
+    try {
+      for (;;) {
+        const buffer = buffers.pop() ?? new Uint8Array(STREAM_PART_BYTES);
+        const size = await fill(buffer);
+        if (size < buffer.byteLength) {
+          await Promise.all(sending);
+          await send(client, buffer.subarray(0, size), offset, true);
+          return;
+        }
+        lanes ??= await uploadRequest(session, signal, () => session.requireDataPlaneLanes(STREAM_LANES), "readiness");
+        const lane = lanes[Number(offset / BigInt(STREAM_PART_BYTES)) % lanes.length];
+        const sent = send(lane, buffer, offset, false).then(() => void buffers.push(buffer));
+        sending.add(sent);
+        sent.then(
+          () => sending.delete(sent),
+          (err: unknown) => failure.abort(err),
+        );
+        if (sending.size >= STREAM_PART_BUFFERS - 1) await Promise.race(sending);
+        offset += BigInt(size);
+      }
+    } catch (err) {
+      failure.abort(err);
+      await Promise.allSettled(sending);
+      throw err;
+    } finally {
+      reader.releaseLock();
+    }
+  } catch (err) {
+    void data.cancel(err).catch(() => {});
+    throw err;
+  }
 }
 
 // Streams content in frames of at most 1 MiB.
-export function chunkedSource(content: Uint8Array): ReadableStream<Uint8Array> {
+function chunkedSource(content: Uint8Array): ReadableStream<Uint8Array> {
   let offset = 0;
   return new ReadableStream<Uint8Array>({
     pull(controller) {
@@ -202,124 +339,155 @@ interface WritePart {
   uploadId: string;
   offset: bigint;
   totalSize: bigint;
+  resumable: boolean;
+  finishUpload: boolean;
 }
 
-// Writes one stream on a given data-plane client: a whole file, or one part of a parallel write.
-async function streamWrite(
+export async function streamWrite(
   dataPlane: DataPlaneClient,
-  sessionId: string,
+  session: Session,
   path: string,
-  data: ReadableStream<Uint8Array>,
-  options: WriteStreamOptions | undefined,
-  part: WritePart | undefined,
-  signal: AbortSignal | undefined,
+  data: ReadableStream<Uint8Array> | Uint8Array,
+  options?: WriteStreamOptions,
+  part?: WritePart,
+  activity?: UploadActivity,
 ): Promise<WriteFileStreamResponse | undefined> {
-  const outbound = new AsyncQueue<WriteFileStreamRequest>();
-  outbound.push(
-    create(WriteFileStreamRequestSchema, {
-      payload: {
-        case: "start",
-        value: {
-          sessionId,
-          path,
-          mode: options?.mode ?? 0o644,
-          truncate: options?.truncate ?? true,
-          sync: options?.sync ?? false,
-          privileged: options?.privileged ?? false,
-          user: options?.user ?? "",
-          ...part,
-        },
+  const start = create(WriteFileStreamRequestSchema, {
+    payload: {
+      case: "start",
+      value: {
+        sessionId: session.id,
+        path,
+        mode: options?.mode ?? 0o644,
+        truncate: options?.truncate ?? true,
+        sync: options?.sync ?? false,
+        privileged: options?.privileged ?? false,
+        user: options?.user ?? "",
+        ...part,
       },
-    }),
-  );
-
-  const abort = new AbortController();
-  signal?.addEventListener("abort", () => abort.abort(), { once: true });
-  const response = dataPlane.writeFileStream(wrapWriteFileStream(outbound), { signal: abort.signal });
-  // Settles when the RPC ends either way (also marking a rejection handled; the awaits below still
-  // observe it), so a server that ends the stream is noticed even while the source is stalled.
-  let rpcSettled = false;
-  const rpcDone = new Promise<typeof RPC_DONE>((resolve) => {
-    const settle = () => {
-      rpcSettled = true;
-      resolve(RPC_DONE);
-    };
-    response.then(settle, settle);
+    },
   });
-  const reader = data.getReader();
-  let sent = 0n;
-  try {
-    for (;;) {
-      const next = rpcSettled ? RPC_DONE : await Promise.race([rpcDone, reader.read()]);
-      if (next === RPC_DONE) {
-        // The server ended the stream before the source did; cancel the source (resolving the pending read).
-        void reader.cancel().catch(() => {});
-        await response; // surfaces the server's error when it aborted
-        throw new StreamClosedError("server ended the write stream before all data was sent");
+  // A legacy stream reads its source inside Connect, which can wrap a read error as an RPC failure.
+  const source = data instanceof Uint8Array ? undefined : new AbortController();
+  const caller = options?.signal;
+  const abort = source && caller ? AbortSignal.any([source.signal, caller]) : (source?.signal ?? caller);
+  return uploadRequest(
+    session,
+    abort,
+    async (signal, progress, waitForSource) => {
+      const reader = (data instanceof Uint8Array ? chunkedSource(data) : data).getReader();
+      let sent = 0n;
+      let complete = false;
+      // Pull only as fast as the transport accepts frames.
+      async function* frames() {
+        if (part?.resumable && start.payload.case === "start")
+          start.payload.value.createUpload = !activity?.acknowledged;
+        yield create(SandboxSessionDataPlaneServiceWriteFileStreamRequestSchema, { frame: start });
+        for (;;) {
+          const next = await (source ? waitForSource(reader.read()) : reader.read()).catch((err) => {
+            source?.abort(err);
+            throw err;
+          });
+          signal.throwIfAborted();
+          if (next.done) {
+            complete = true;
+            progress(Math.min(Number(sent), UPLOAD_PART_BYTES));
+            return;
+          }
+          if (!next.value.byteLength) {
+            await setImmediate(undefined, { signal });
+            continue;
+          }
+          sent += BigInt(next.value.byteLength);
+          progress();
+          const frame = create(WriteFileStreamRequestSchema, { payload: { case: "data", value: next.value } });
+          yield create(SandboxSessionDataPlaneServiceWriteFileStreamRequestSchema, { frame });
+        }
       }
-      if (next.done) break;
-      sent += BigInt(next.value.byteLength);
-      outbound.push(create(WriteFileStreamRequestSchema, { payload: { case: "data", value: next.value } }));
-    }
-    outbound.close();
-    const result = (await response).response;
-    ensureFullWrite(path, sent, result?.bytesWritten);
-    return result;
-  } catch (err) {
-    abort.abort(); // cancel the RPC so the server sees an abort, not a clean half-close (SC-012)
-    outbound.fail(err);
-    throw mapWriteError(err);
-  } finally {
-    reader.releaseLock();
-  }
+      const closeReader = () => {
+        if (!complete) void reader.cancel().catch(() => {});
+        reader.releaseLock();
+      };
+      signal.addEventListener("abort", closeReader, { once: true });
+      try {
+        const { response } = await dataPlane.writeFileStream(frames(), { signal });
+        if (!complete) throw new StreamClosedError("server ended the write stream before all data was sent");
+        ensureFullWrite(path, sent, response?.bytesWritten);
+        if (part?.resumable && response?.uploadId !== part.uploadId) {
+          throw new IncompleteWriteError(`write incomplete: ${path}: unexpected upload ID`);
+        }
+        if (activity) activity.acknowledged = true;
+        return response;
+      } finally {
+        signal.removeEventListener("abort", closeReader);
+        if (!signal.aborted) closeReader();
+      }
+    },
+    part?.resumable ? "retry" : "once",
+    activity,
+  );
 }
 
-// ParallelWriteOutcome tells the caller to write one stream on anything but "written": "unsupported" when the sandbox
-// wrote a part as the whole file, so the file must be written again; "part-failed" when the upload was not committed.
 export type ParallelWriteOutcome = "written" | "unsupported" | "single-lane" | "part-failed";
 
-// writeFileParallel writes content as concurrent parts that the sandbox assembles and renames into place.
 export async function writeFileParallel(
   session: Session,
   path: string,
   content: Uint8Array,
   mode: number,
+  resumable: boolean,
+  caller?: AbortSignal,
 ): Promise<ParallelWriteOutcome> {
   const size = content.byteLength;
-  const clients = await session.requireDataPlaneLanes(parallelLaneCount(size));
-  if (clients.length < 2) return "single-lane";
-  const uploadId = crypto.randomUUID();
-  const abort = new AbortController();
-  let firstError: unknown;
-  const results = await Promise.allSettled(
-    clients.map(async (client, lane) => {
-      const { offset, end } = parallelRange(size, clients.length, lane);
-      if (offset >= end) return undefined;
-      try {
-        return await streamWrite(
-          client,
-          session.id,
-          path,
-          chunkedSource(content.subarray(offset, end)),
-          { mode },
-          { uploadId, offset: BigInt(offset), totalSize: BigInt(size) },
-          abort.signal,
-        );
-      } catch (err) {
-        if (!abort.signal.aborted) firstError = err;
-        abort.abort();
-        throw err;
-      }
-    }),
+  const clients = await uploadRequest(
+    session,
+    caller,
+    () => session.requireDataPlaneLanes(parallelLaneCount(size)),
+    "readiness",
   );
-  if (results.some((result) => result.status === "rejected")) {
-    return parallelWritesUnavailable(firstError) ? "unsupported" : "part-failed";
+  if (!resumable && clients.length < 2) return "single-lane";
+  const uploadId = crypto.randomUUID();
+  const activity: UploadActivity = { at: 0 };
+  const abort = new AbortController();
+  const signal = caller ? AbortSignal.any([caller, abort.signal]) : abort.signal;
+  // Every lane carries the same number of parts.
+  const partCount = clients.length * (resumable ? Math.ceil(size / (clients.length * UPLOAD_PART_BYTES)) : 1);
+  let committed = 0;
+  let unsupported = false;
+  async function writePart(client: DataPlaneClient, index: number) {
+    const { offset, end } = parallelRange(size, partCount, index);
+    if (offset >= end) return;
+    const response = await streamWrite(
+      client,
+      session,
+      path,
+      content.subarray(offset, end),
+      { mode, signal },
+      { uploadId, offset: BigInt(offset), totalSize: BigInt(size), resumable, finishUpload: false },
+      activity,
+    );
+    if (response?.uploadId !== uploadId) unsupported = true;
+    if (response?.committed) committed++;
   }
-  const responses = results.flatMap((result) => (result.status === "fulfilled" && result.value ? [result.value] : []));
-  if (responses.some((response) => response.uploadId !== uploadId)) return "unsupported";
-  const committed = responses.filter((response) => response.committed).length;
-  // Fall back to one stream when no part committed: the upload was never renamed into place.
-  if (committed === 0) return "part-failed";
+  try {
+    // Two parts per lane keep its connection busy: an idle one restarts slowly behind a congested uplink.
+    const senders = Math.min(partCount, 2 * clients.length);
+    await Promise.all(
+      Array.from({ length: senders }, async (_, sender) => {
+        const client = clients[sender % clients.length];
+        for (let i = sender; i < partCount; i += senders) {
+          await writePart(client, i);
+        }
+      }),
+    );
+  } catch (err) {
+    abort.abort(err);
+    caller?.throwIfAborted();
+    if (resumable || err instanceof UploadSessionExpiredError || err instanceof UploadStalledError) throw err;
+    return parallelWritesUnavailable(err) ? "unsupported" : "part-failed";
+  }
+  if (unsupported) return "unsupported";
+  if (!resumable && committed === 0) return "part-failed";
   if (committed !== 1) {
     throw new IncompleteWriteError(
       `write incomplete: ${path}: the sandbox did not commit the parallel write exactly once`,
@@ -418,50 +586,6 @@ export async function list(session: Session, path: string, options?: ListOptions
 async function* unwrapReadFileStream(responses: AsyncIterable<{ response?: ReadFileStreamResponse }>) {
   for await (const response of responses) {
     if (response.response) yield response.response;
-  }
-}
-
-async function* wrapWriteFileStream(outbound: AsyncIterable<WriteFileStreamRequest>) {
-  for await (const frame of outbound) {
-    yield create(SandboxSessionDataPlaneServiceWriteFileStreamRequestSchema, { frame });
-  }
-}
-
-class AsyncQueue<T> implements AsyncIterable<T> {
-  private values: T[] = [];
-  private resolvers: Array<(result: IteratorResult<T>) => void> = [];
-  private done = false;
-  private error: unknown;
-
-  push(value: T): void {
-    const resolve = this.resolvers.shift();
-    if (resolve) resolve({ done: false, value });
-    else this.values.push(value);
-  }
-
-  close(): void {
-    this.done = true;
-    for (const resolve of this.resolvers.splice(0)) resolve({ done: true, value: undefined });
-  }
-
-  fail(error: unknown): void {
-    this.error = error;
-    this.close();
-  }
-
-  async *[Symbol.asyncIterator](): AsyncIterator<T> {
-    for (;;) {
-      if (this.values.length > 0) {
-        yield this.values.shift()!;
-        continue;
-      }
-      if (this.error) throw this.error;
-      if (this.done) return;
-      const next = await new Promise<IteratorResult<T>>((resolve) => this.resolvers.push(resolve));
-      if (this.error) throw this.error; // fail() wakes blocked consumers via close(); surface the error, don't return clean
-      if (next.done) return;
-      yield next.value;
-    }
   }
 }
 

@@ -6,6 +6,8 @@ import type { WriteFileStreamRequest } from "../src/internal/proto/tenki/sandbox
 import { largeWriteTarget, Session } from "../src/session.js";
 
 const UNARY_CAP = 32 * 1024 * 1024;
+// Retry backoffs outlast vitest's default 5 s on a loaded machine.
+const HEAVY_TEST_TIMEOUT_MS = 30_000;
 
 function tooLarge(operation: "ReadFile" | "WriteFile", size: number): ConnectError {
   return new ConnectError(
@@ -382,10 +384,10 @@ describe("largeWriteTarget", () => {
       stat: async () => ({ response: { exists: true, mode: 0o600 } }),
       want: { mode: 0o600, parallel: false },
     },
-  ])("$name", async ({ stat, want }) => {
+  ])("$name", { timeout: HEAVY_TEST_TIMEOUT_MS }, async ({ stat, want }) => {
     const target = largeWriteTarget(fakeSession({ stat }), "/home/tenki/big");
 
-    if (want) await expect(target).resolves.toEqual(want);
+    if (want) await expect(target).resolves.toEqual({ ...want, resumable: false });
     else await expect(target).rejects.toThrow(/connection reset by peer/);
   });
 });

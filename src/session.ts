@@ -2,7 +2,12 @@ import { create } from "@bufbuild/protobuf";
 import { durationFromMs, timestampDate, timestampFromDate } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError, type Client } from "@connectrpc/connect";
 
-import { DEFAULT_VOLUME_DETACH_TIMEOUT_MS, pollBackoffMs, snapshotReadyPollDelayMs } from "./constants.js";
+import {
+  DEFAULT_VOLUME_DETACH_TIMEOUT_MS,
+  pollBackoffMs,
+  snapshotReadyPollDelayMs,
+  WAIT_POLL_ATTEMPT_TIMEOUT_MS,
+} from "./constants.js";
 import type { SessionCost } from "./cost.js";
 import { sessionCostFromProto } from "./cost.js";
 import {
@@ -28,7 +33,6 @@ import {
   isDataPlaneEdgeNotReady,
   isPausedSessionStateError,
   mapError,
-  mapWriteError,
   PauseFailedError,
   ResumeFailedError,
   ResumeWaitTimeoutError,
@@ -41,7 +45,7 @@ import {
   VolumeDetachWaitTimeoutError,
 } from "./errors.js";
 import {
-  chunkedSource,
+  largeWriteTarget,
   list as listFs,
   mkdir as mkdirFs,
   parallelReadSizeOk,
@@ -49,12 +53,14 @@ import {
   readFileStream,
   remove as removeFs,
   stat as statFs,
+  streamWrite,
   writeFileParallel,
   writeFileStream,
   type FileInfo,
   type FileUserOptions,
   type ListOptions as FsListOptions,
   type ReadStreamOptions,
+  type WriteFileOptions,
   type WriteStreamOptions,
 } from "./fs.js";
 import { Git } from "./git.js";
@@ -153,6 +159,7 @@ import {
   type ResilientHostPortTunnelOptions,
 } from "./tunnel-resilient.js";
 import { exposeHostPort, hostPortTunnel, type HostPortTunnel, type HostPortTunnelOptions } from "./tunnel.js";
+import { resolveUploadOptions, uploadRequest, type UploadOptions } from "./upload.js";
 import { emitWarnings, sandboxWarningsFromProto, type SandboxWarning, type WarningHandler } from "./warning.js";
 
 // Tolerates stale stopped-state reads (read-replica lag) right after resume()
@@ -273,28 +280,10 @@ export function egressHttpRuleToProto(rule: EgressHttpRule): SessionEgressHttpRu
   return create(SessionEgressHttpRuleSchema, { domains: [...rule.domains], methods: [...(rule.methods ?? [])], path });
 }
 
-// Caps one GetSession so a stalled connection cannot consume the whole readiness budget.
-const WAIT_POLL_ATTEMPT_TIMEOUT_MS = 10_000;
 // The data plane refuses unary ReadFile/WriteFile above this, so larger content goes over the stream RPCs.
 const MAX_UNARY_FILE_BYTES = 32 * 1024 * 1024;
 
-// largeWriteTarget returns the mode a large write keeps, an existing file's permission bits as unary WriteFile does,
-// and whether the server accepts parallel write parts.
-export async function largeWriteTarget(
-  session: Session,
-  path: string,
-  user = "",
-): Promise<{ mode: number; parallel: boolean }> {
-  try {
-    const request = create(StatRequestSchema, { sessionId: session.id, path, user });
-    const dataPlane = await session.requireDataPlane();
-    const stat = (await dataPlane.stat(create(SandboxSessionDataPlaneServiceStatRequestSchema, { request }))).response;
-    const mode = !stat?.exists || stat.isDir ? 0o644 : stat.mode & 0o777;
-    return { mode, parallel: stat?.supportsParallelFileWrites ?? false };
-  } catch (err) {
-    throw mapError(err);
-  }
-}
+export { largeWriteTarget } from "./fs.js";
 
 export class Session implements SessionHandle, AsyncDisposable {
   readonly id: string;
@@ -386,6 +375,7 @@ export class Session implements SessionHandle, AsyncDisposable {
     dataPlane?: DataPlaneConfig,
     warnings: SandboxWarning[] = [],
     private readonly warningHandler?: WarningHandler,
+    readonly uploadOptions: UploadOptions = resolveUploadOptions(),
   ) {
     this.rpcClient = rpcClient;
     this.#authToken = authToken;
@@ -924,34 +914,30 @@ export class Session implements SessionHandle, AsyncDisposable {
   }
 
   /** `user` names the guest account the write acts as, such as "root"; omitted uses the session's default user. */
-  async writeFile(path: string, data: Uint8Array | string, options?: FileUserOptions): Promise<void> {
+  async writeFile(path: string, data: Uint8Array | string, options?: WriteFileOptions): Promise<void> {
     const content = typeof data === "string" ? new TextEncoder().encode(data) : data;
     const user = options?.user ?? "";
-    if (user) await this.requireFileUser(user);
+    const caller = options?.signal;
+    caller?.throwIfAborted();
+    if (user) await uploadRequest(this, caller, () => this.requireFileUser(user), "readiness");
     if (content.byteLength > MAX_UNARY_FILE_BYTES) {
-      const { mode, parallel } = await largeWriteTarget(this, path, user);
-      // Only a server that advertises parts may get them: an older one writes each part as the whole file.
-      // Parallel parts do not carry a user yet, so a named user streams the file in one piece.
-      if (parallel && !this.parallelWritesUnavailable && !user) {
-        const outcome = await writeFileParallel(this, path, content, mode);
+      const { mode, parallel, resumable } = await largeWriteTarget(this, path, user, caller);
+      if (!user && (resumable || (parallel && !this.parallelWritesUnavailable))) {
+        const outcome = await writeFileParallel(this, path, content, mode, resumable, caller);
         if (outcome === "written") return;
         if (outcome === "unsupported") this.parallelWritesUnavailable = true;
       }
-      return writeFileStream(this, path, chunkedSource(content), { mode, user });
+      const client = await uploadRequest(this, caller, () => this.requireDataPlane(), "readiness");
+      await streamWrite(client, this, path, content, { mode, user, signal: caller });
+      return;
     }
-    try {
-      const request = create(WriteFileRequestSchema, {
-        sessionId: this.id,
-        path,
-        content,
-        user,
-      });
-      const dataPlane = await this.requireDataPlane();
-      const resp = await dataPlane.writeFile(create(SandboxSessionDataPlaneServiceWriteFileRequestSchema, { request }));
-      ensureFullWrite(path, BigInt(content.byteLength), resp.response?.sizeBytes);
-    } catch (err) {
-      throw mapWriteError(err);
-    }
+    const request = create(WriteFileRequestSchema, { sessionId: this.id, path, content, user });
+    const dataPlane = await uploadRequest(this, caller, () => this.requireDataPlane(), "readiness");
+    const resp = await uploadRequest(this, caller, (signal, progress) => {
+      progress(content.byteLength);
+      return dataPlane.writeFile(create(SandboxSessionDataPlaneServiceWriteFileRequestSchema, { request }), { signal });
+    });
+    ensureFullWrite(path, BigInt(content.byteLength), resp.response?.sizeBytes);
   }
 
   /** `user` names the guest account the read acts as, such as "root"; omitted uses the session's default user. */
@@ -1347,13 +1333,7 @@ export class Session implements SessionHandle, AsyncDisposable {
       const safe = safeInjectionError(err);
       const failure = ConnectError.from(safe.cause).findDetails(TemplateRuntimeFailureSchema)[0];
       if (failure?.session) {
-        const session = new Session(
-          this.rpcClient,
-          failure.session,
-          this.#authToken,
-          this.gatewayAddress,
-          this.sshOptions,
-        );
+        const session = this.childSession(failure.session);
         throw new TemplateRuntimeFailedError("template runtime failed", session, { cause: safe });
       }
       throw safe;
@@ -1373,13 +1353,7 @@ export class Session implements SessionHandle, AsyncDisposable {
       const safe = safeInjectionError(err);
       const failure = ConnectError.from(safe.cause).findDetails(TemplateRuntimeFailureSchema)[0];
       if (failure?.session) {
-        const session = new Session(
-          this.rpcClient,
-          failure.session,
-          this.#authToken,
-          this.gatewayAddress,
-          this.sshOptions,
-        );
+        const session = this.childSession(failure.session);
         throw new TemplateRuntimeFailedError("template runtime failed", session, { cause: safe });
       }
       throw safe;
@@ -1670,17 +1644,17 @@ export class Session implements SessionHandle, AsyncDisposable {
     });
     try {
       const resp = await this.rpcClient.forkSession(req);
-      return resp.sessions.map((proto) => this.forkChild(proto));
+      return resp.sessions.map((proto) => this.childSession(proto));
     } catch (err) {
       const mapped = mapError(err);
       const partial = ConnectError.from(err).findDetails(ForkSessionResponseSchema)[0];
       if (!partial) throw mapped;
-      const children = partial.sessions.map((proto) => this.forkChild(proto));
+      const children = partial.sessions.map((proto) => this.childSession(proto));
       throw new ForkFailedError(mapped.message, partial.snapshotId, children, { cause: mapped });
     }
   }
 
-  private forkChild(proto: SandboxSession): Session {
+  private childSession(proto: SandboxSession): Session {
     return new Session(
       this.rpcClient,
       proto,
@@ -1691,6 +1665,7 @@ export class Session implements SessionHandle, AsyncDisposable {
       undefined,
       [],
       this.warningHandler,
+      this.uploadOptions,
     );
   }
 

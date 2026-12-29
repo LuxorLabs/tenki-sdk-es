@@ -72,6 +72,7 @@ export type {
   FileUserOptions,
   ListOptions as FsListOptions,
   ReadStreamOptions,
+  WriteFileOptions,
   WriteStreamOptions,
 } from "./fs.js";
 
@@ -213,6 +214,8 @@ export {
   InvalidAuthTokenError,
   SessionNotFoundError,
   SessionExpiredError,
+  UploadSessionExpiredError,
+  UploadStalledError,
   SessionTerminatedError,
   FileNotFoundError,
   FileTooLargeError,

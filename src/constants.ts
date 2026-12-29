@@ -31,6 +31,7 @@ export const DEFAULT_BASE_URL = "https://api.luxor.ai";
 
 export const SDK_USER_AGENT = `luxor-sandbox-typescript/${SDK_VERSION}`;
 export const DEFAULT_TIMEOUT_MS = 30_000;
+export const WAIT_POLL_ATTEMPT_TIMEOUT_MS = 10_000;
 export const DEFAULT_DATA_PLANE_READY_TIMEOUT_MS = 60_000;
 
 export const DEFAULT_SESSION_CREATE_TIMEOUT_MS = 3 * 60_000;

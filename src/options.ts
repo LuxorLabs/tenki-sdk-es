@@ -21,6 +21,13 @@ export interface ClientOptions {
   rootCertificates?: RootCertificates;
   timeoutMs?: number;
   dataPlaneReadyTimeoutMs?: number;
+  /**
+   * Maximum time without upload progress while data is sent or the sandbox is awaited, in milliseconds; time spent
+   * waiting for the caller's next bytes does not count. Defaults to 30,000.
+   */
+  uploadIdleTimeoutMs?: number;
+  /** Retries per resumable upload part after a transient failure. Defaults to 2. Set to 0 to disable. */
+  uploadRetries?: number;
   /** Receives each warning returned by create(). Pass null to suppress emission. */
   warningHandler?: WarningHandler | null;
   transport?: Transport;

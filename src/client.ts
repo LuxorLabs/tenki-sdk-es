@@ -227,6 +227,7 @@ import type {
   TemplateImageRef,
 } from "./template.js";
 import { templateBuildFromProto, templateFromProto } from "./template.js";
+import { resolveUploadOptions, type UploadOptions } from "./upload.js";
 import type { WorkspaceUsageLimit } from "./usage.js";
 import { workspaceUsageLimitFromProto } from "./usage.js";
 import type { Volume } from "./volume.js";
@@ -251,6 +252,7 @@ export class TenkiSandbox implements AsyncDisposable {
   private gatewayAddress: string;
   private sshOptions?: SSHConnectOptions;
   private dataPlaneReadyTimeoutMs: number;
+  private readonly uploadOptions: UploadOptions;
   private readonly warningHandler?: WarningHandler;
   private sessionManager?: Http2SessionManager;
   readonly previewUrls: PreviewUrlClient;
@@ -258,6 +260,7 @@ export class TenkiSandbox implements AsyncDisposable {
   readonly registryCredentials: RegistryCredentialClient;
 
   constructor(options?: ClientOptions) {
+    this.uploadOptions = resolveUploadOptions(options);
     this.warningHandler =
       options?.warningHandler === undefined ? defaultWarningHandler : (options.warningHandler ?? undefined);
     this.#authToken = resolveAuthToken(options?.authToken, options?.apiKey);
@@ -597,6 +600,7 @@ export class TenkiSandbox implements AsyncDisposable {
             undefined,
             [],
             this.warningHandler,
+            this.uploadOptions,
           );
           const failure = Object.assign(
             new TemplateRuntimeFailedError(runtimeFailure.reason || "template runtime failed", session, {
@@ -636,6 +640,7 @@ export class TenkiSandbox implements AsyncDisposable {
       dataPlane,
       warnings,
       this.warningHandler,
+      this.uploadOptions,
     );
     await this.verifyPublicEgress(
       session,
@@ -704,6 +709,7 @@ export class TenkiSandbox implements AsyncDisposable {
         undefined,
         [],
         this.warningHandler,
+        this.uploadOptions,
       );
     } catch (err) {
       throw mapError(err);
@@ -770,6 +776,7 @@ export class TenkiSandbox implements AsyncDisposable {
                 undefined,
                 [],
                 this.warningHandler,
+                this.uploadOptions,
               ),
           ),
         );
@@ -832,6 +839,7 @@ export class TenkiSandbox implements AsyncDisposable {
       undefined,
       warnings,
       this.warningHandler,
+      this.uploadOptions,
     );
     emitWarnings(this.warningHandler, warnings);
     return session;

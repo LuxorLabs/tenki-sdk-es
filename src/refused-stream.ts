@@ -46,16 +46,16 @@ const WAIT_TRANSPORT_MARKERS =
 export function isRetryableWaitStreamError(err: unknown): boolean {
   if (err instanceof WaitStreamEndedError) return true;
   const error = err instanceof ConnectError ? err : ConnectError.from(err);
-  return error.code === Code.Unimplemented || isTransientWaitError(err);
+  return error.code === Code.Unimplemented || isTransientTransportError(err);
 }
 
 export function isRetryableWaitPollError(err: unknown): boolean {
   const error = err instanceof ConnectError ? err : ConnectError.from(err);
-  return error.code === Code.NotFound || isTransientWaitError(err);
+  return error.code === Code.NotFound || isTransientTransportError(err);
 }
 
 // Callers must rule out their own cancellation before treating Canceled as transient.
-function isTransientWaitError(err: unknown): boolean {
+export function isTransientTransportError(err: unknown): boolean {
   // Only RPC errors qualify: a terminal-state error may quote transport text from the server.
   if (!(err instanceof ConnectError)) return false;
   if (err.code === Code.Unavailable || err.code === Code.DeadlineExceeded) return true;

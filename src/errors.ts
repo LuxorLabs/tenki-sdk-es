@@ -37,6 +37,12 @@ export class SessionNotFoundError extends SandboxError {
 export class SessionExpiredError extends SandboxError {
   name = "SessionExpiredError";
 }
+export class UploadSessionExpiredError extends SessionExpiredError {
+  name = "UploadSessionExpiredError";
+}
+export class UploadStalledError extends SandboxError {
+  name = "UploadStalledError";
+}
 export class SessionTerminatedError extends SandboxError {
   name = "SessionTerminatedError";
   readonly retryable = true;
