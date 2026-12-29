@@ -2,6 +2,7 @@ import { timestampDate } from "@bufbuild/protobuf/wkt";
 
 import {
   SessionCostItem as ProtoSessionCostItem,
+  SessionCostReason as ProtoSessionCostReason,
   SessionCostStatus as ProtoSessionCostStatus,
   SessionCostUnit as ProtoSessionCostUnit,
   type BatchGetSessionCostsResponse,
@@ -11,11 +12,34 @@ import {
 
 /**
  * `ACCRUING`: metering is still running and amounts can grow. `FINAL`: the
- * session has ended and amounts will not change. `UNAVAILABLE`: the session
- * started before per-session cost tracking or is a Luxor CI job billed as runner
- * usage, so no amounts are reported.
+ * session has ended and amounts will not change. `UNAVAILABLE`: no amounts are
+ * reported; `reason` says why.
  */
 export type SessionCostStatus = "UNSPECIFIED" | "ACCRUING" | "FINAL" | "UNAVAILABLE";
+
+/**
+ * Why a cost has its status or is zero; `UNSPECIFIED` from an older server, or
+ * for a metered cost that needs no explanation.
+ *
+ * `AWAITING_METERING`: the session is ready but not metered yet; amounts follow.
+ * `TEMPLATE_BUILD`: the session is the build of a template: its compute is free and the stored image is billed as storage.
+ * `NOT_BILLED`: the session was launched unbilled, such as by a platform service or a Luxor CI job while CI is not billed.
+ * `NEVER_READY`: the session never became ready, so nothing was billed, also when launched unbilled.
+ * `BEFORE_TRACKING`: the session started before per-session cost tracking.
+ * `CI_RUNNER_USAGE`: the session is a Luxor CI job billed as runner usage; its amounts are in the cost of its run.
+ * `USAGE_INCOMPLETE`: the session lost a usage record, so its amounts can be too low and never become final.
+ * `METERING_MISSING`: the session was ready but its metering never arrived, so what it cost is not known.
+ */
+export type SessionCostReason =
+  | "UNSPECIFIED"
+  | "AWAITING_METERING"
+  | "TEMPLATE_BUILD"
+  | "NOT_BILLED"
+  | "NEVER_READY"
+  | "BEFORE_TRACKING"
+  | "CI_RUNNER_USAGE"
+  | "USAGE_INCOMPLETE"
+  | "METERING_MISSING";
 
 /** `DISK` is disk above the included allowance; `PAUSED_STORAGE` is storage kept while paused. */
 export type SessionCostItem = "UNSPECIFIED" | "CPU" | "MEMORY" | "DISK" | "PAUSED_STORAGE";
@@ -52,6 +76,8 @@ export interface SessionCost {
   billedRunningSeconds: number;
   /** Whole seconds billed as paused storage. */
   billedPausedSeconds: number;
+  /** Why the cost has this status or is zero. The SDK always sets it. */
+  reason?: SessionCostReason;
 }
 
 /** Returned by {@link TenkiSandbox.batchGetSessionCosts}. */
@@ -70,6 +96,7 @@ export function sessionCostFromProto(cost: ProtoSessionCost | undefined, session
     asOf: cost?.asOf ? timestampDate(cost.asOf) : undefined,
     billedRunningSeconds: Number(cost?.billedRunningSeconds ?? 0n),
     billedPausedSeconds: Number(cost?.billedPausedSeconds ?? 0n),
+    reason: sessionCostReasonFromProto(cost?.reason),
   };
 }
 
@@ -99,6 +126,29 @@ function sessionCostStatusFromProto(status?: ProtoSessionCostStatus): SessionCos
       return "FINAL";
     case ProtoSessionCostStatus.UNAVAILABLE:
       return "UNAVAILABLE";
+    default:
+      return "UNSPECIFIED";
+  }
+}
+
+function sessionCostReasonFromProto(reason?: ProtoSessionCostReason): SessionCostReason {
+  switch (reason) {
+    case ProtoSessionCostReason.AWAITING_METERING:
+      return "AWAITING_METERING";
+    case ProtoSessionCostReason.TEMPLATE_BUILD:
+      return "TEMPLATE_BUILD";
+    case ProtoSessionCostReason.NOT_BILLED:
+      return "NOT_BILLED";
+    case ProtoSessionCostReason.NEVER_READY:
+      return "NEVER_READY";
+    case ProtoSessionCostReason.BEFORE_TRACKING:
+      return "BEFORE_TRACKING";
+    case ProtoSessionCostReason.CI_RUNNER_USAGE:
+      return "CI_RUNNER_USAGE";
+    case ProtoSessionCostReason.USAGE_INCOMPLETE:
+      return "USAGE_INCOMPLETE";
+    case ProtoSessionCostReason.METERING_MISSING:
+      return "METERING_MISSING";
     default:
       return "UNSPECIFIED";
   }

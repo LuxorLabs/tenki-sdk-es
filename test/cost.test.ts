@@ -8,6 +8,7 @@ import {
   GetSessionCostResponseSchema,
   SessionCostItem,
   SessionCostLineSchema,
+  SessionCostReason,
   SessionCostSchema,
   SessionCostStatus,
   SessionCostUnit,
@@ -50,6 +51,7 @@ describe("getSessionCost", () => {
           asOf: timestampFromDate(endedAt),
           billedRunningSeconds: 3600n,
           billedPausedSeconds: 120n,
+          reason: SessionCostReason.USAGE_INCOMPLETE,
         }),
       }),
     );
@@ -70,6 +72,7 @@ describe("getSessionCost", () => {
       asOf: endedAt,
       billedRunningSeconds: 3600,
       billedPausedSeconds: 120,
+      reason: "USAGE_INCOMPLETE",
     });
   });
 
@@ -130,6 +133,7 @@ describe("getSessionCost", () => {
           cost: create(SessionCostSchema, {
             sessionId: "session-1",
             status: 99 as SessionCostStatus,
+            reason: 99 as SessionCostReason,
             lines: [create(SessionCostLineSchema, { item: 99 as SessionCostItem, unit: 99 as SessionCostUnit })],
           }),
         }),
@@ -139,6 +143,7 @@ describe("getSessionCost", () => {
     expect((await client.getSessionCost("session-1")).status).toBe("UNAVAILABLE");
     const unknown = await client.getSessionCost("session-1");
     expect(unknown.status).toBe("UNSPECIFIED");
+    expect(unknown.reason).toBe("UNSPECIFIED");
     expect(unknown.lines[0]).toMatchObject({ item: "UNSPECIFIED", unit: "UNSPECIFIED" });
     expect(unknown.lines[0]!.startedAt).toBeUndefined();
   });
@@ -156,6 +161,7 @@ describe("getSessionCost", () => {
       asOf: undefined,
       billedRunningSeconds: 0,
       billedPausedSeconds: 0,
+      reason: "UNSPECIFIED",
     });
   });
 

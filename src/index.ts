@@ -171,6 +171,7 @@ export type {
   SessionCostBatch,
   SessionCostItem,
   SessionCostLine,
+  SessionCostReason,
   SessionCostStatus,
   SessionCostUnit,
 } from "./cost.js";
