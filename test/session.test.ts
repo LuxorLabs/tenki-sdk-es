@@ -1043,7 +1043,7 @@ describe("Session exposePort wildcard", () => {
     (rpcClient as any).exposePort = vi.fn(async () =>
       create(ExposePortResponseSchema, {
         port: 3000,
-        previewUrl: "https://demo.tenki.us.sb.tenki.sh",
+        previewUrl: "https://demo.tenki.us.sb.luxor.sh",
         wildcard: true,
         wildcardStatus: ProtoWildcardStatus.PENDING,
       }),
@@ -1058,7 +1058,7 @@ describe("Session exposePort wildcard", () => {
   it("reports flat previews the same way Go and Python do", async () => {
     const rpcClient = makeRpcClient();
     (rpcClient as any).exposePort = vi.fn(async () =>
-      create(ExposePortResponseSchema, { port: 3000, previewUrl: "https://demo.us.sb.tenki.sh" }),
+      create(ExposePortResponseSchema, { port: 3000, previewUrl: "https://demo.us.sb.luxor.sh" }),
     );
 
     const exposed = await makeSession(rpcClient, makeDataPlaneRunClient()).exposePort(3000);
@@ -1075,7 +1075,7 @@ describe("Session exposePort wildcard", () => {
         ports: [
           {
             port: 3000,
-            previewUrl: "https://demo.us.sb.tenki.sh",
+            previewUrl: "https://demo.us.sb.luxor.sh",
             wildcard: true,
             wildcardStatus: ProtoWildcardStatus.FAILED,
             wildcardStatusReason: "certificate issuance failed",
