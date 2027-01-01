@@ -480,7 +480,13 @@ export function isDataPlaneEdgeNotReady(err: unknown): boolean {
 
 export function isPausedSessionStateError(err: unknown): boolean {
   if (!(err instanceof InvalidStateError)) return false;
-  return /\bstate\s*=\s*PAUSED\b/i.test(err.message);
+  return /\bstate\s*=\s*PAUSED(?=[\s)]|$)/i.test(err.message);
+}
+
+/** Whether the session stays stopped until something resumes it. */
+export function isStoppedSessionStateError(err: unknown): boolean {
+  if (!(err instanceof InvalidStateError)) return false;
+  return /\bstate\s*=\s*(PAUSED|USER_SHUTDOWN)(?=[\s)]|$)/i.test(err.message);
 }
 
 export function dataPlaneNotReadyError(err: unknown): DataPlaneNotReadyError {

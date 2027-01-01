@@ -252,6 +252,7 @@ export class TenkiSandbox implements AsyncDisposable {
   private gatewayAddress: string;
   private sshOptions?: SSHConnectOptions;
   private dataPlaneReadyTimeoutMs: number;
+  private readonly autoResume: boolean;
   private readonly uploadOptions: UploadOptions;
   private readonly warningHandler?: WarningHandler;
   private sessionManager?: Http2SessionManager;
@@ -272,6 +273,7 @@ export class TenkiSandbox implements AsyncDisposable {
     const pinnedGateway = options?.gatewayAddress?.trim() || readEnv(GATEWAY_URL_ENVS) || "";
     this.gatewayAddress = pinnedGateway || deriveGatewayAddress(baseUrl);
 
+    this.autoResume = options?.autoResume ?? true;
     this.dataPlaneReadyTimeoutMs =
       options?.dataPlaneReadyTimeoutMs && options.dataPlaneReadyTimeoutMs > 0
         ? options.dataPlaneReadyTimeoutMs
@@ -601,6 +603,7 @@ export class TenkiSandbox implements AsyncDisposable {
             [],
             this.warningHandler,
             this.uploadOptions,
+            this.autoResume,
           );
           const failure = Object.assign(
             new TemplateRuntimeFailedError(runtimeFailure.reason || "template runtime failed", session, {
@@ -641,6 +644,7 @@ export class TenkiSandbox implements AsyncDisposable {
       warnings,
       this.warningHandler,
       this.uploadOptions,
+      this.autoResume,
     );
     await this.verifyPublicEgress(
       session,
@@ -710,6 +714,7 @@ export class TenkiSandbox implements AsyncDisposable {
         [],
         this.warningHandler,
         this.uploadOptions,
+        this.autoResume,
       );
     } catch (err) {
       throw mapError(err);
@@ -777,6 +782,7 @@ export class TenkiSandbox implements AsyncDisposable {
                 [],
                 this.warningHandler,
                 this.uploadOptions,
+                this.autoResume,
               ),
           ),
         );
@@ -840,6 +846,7 @@ export class TenkiSandbox implements AsyncDisposable {
       warnings,
       this.warningHandler,
       this.uploadOptions,
+      this.autoResume,
     );
     emitWarnings(this.warningHandler, warnings);
     return session;

@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { durationFromMs, timestampDate, timestampFromDate } from "@bufbuild/protobuf/wkt";
-import { Code, ConnectError, type Client } from "@connectrpc/connect";
+import { Code, ConnectError, type CallOptions, type Client } from "@connectrpc/connect";
 
 import {
   DEFAULT_VOLUME_DETACH_TIMEOUT_MS,
@@ -32,6 +32,7 @@ import {
   InvalidStateError,
   isDataPlaneEdgeNotReady,
   isPausedSessionStateError,
+  isStoppedSessionStateError,
   mapError,
   PauseFailedError,
   ResumeFailedError,
@@ -54,6 +55,7 @@ import {
   remove as removeFs,
   stat as statFs,
   streamWrite,
+  uploadDataPlane,
   writeFileParallel,
   writeFileStream,
   type FileInfo,
@@ -285,6 +287,12 @@ const MAX_UNARY_FILE_BYTES = 32 * 1024 * 1024;
 
 export { largeWriteTarget } from "./fs.js";
 
+type GuestOperation = {
+  kind: "file" | "run";
+  user?: string;
+  signal?: AbortSignal;
+};
+
 export class Session implements SessionHandle, AsyncDisposable {
   readonly id: string;
   readonly rpcClient: Client<typeof SandboxService>;
@@ -358,6 +366,14 @@ export class Session implements SessionHandle, AsyncDisposable {
   // revives both the renewal loop and a pooled transport for a session that is
   // already terminated.
   private dataPlaneClosed = false;
+  private operationCredential?: {
+    result: Promise<boolean>;
+    callers: (AbortSignal | undefined)[];
+    refreshed: boolean;
+  };
+  private dataPlaneGeneration = 0;
+  private credentialRequest = 0;
+  private appliedCredentialRequest = 0;
   // closeDone short-circuits every close() after the first that succeeds;
   // closing joins callers onto the one in flight. A failed close stays
   // retryable.
@@ -376,6 +392,7 @@ export class Session implements SessionHandle, AsyncDisposable {
     warnings: SandboxWarning[] = [],
     private readonly warningHandler?: WarningHandler,
     readonly uploadOptions: UploadOptions = resolveUploadOptions(),
+    private readonly autoResume = true,
   ) {
     this.rpcClient = rpcClient;
     this.#authToken = authToken;
@@ -516,39 +533,57 @@ export class Session implements SessionHandle, AsyncDisposable {
   }
 
   // Bootstrap the data-plane client via CreateSessionCredential if not resolved yet.
-  async ensureDataPlane(verifyServing = true): Promise<Client<typeof SandboxSessionDataPlaneService> | undefined> {
+  async ensureDataPlane(
+    verifyServing = true,
+    operation?: GuestOperation,
+  ): Promise<Client<typeof SandboxSessionDataPlaneService> | undefined> {
     if (this.dataPlaneClosed) throw new Error("sandbox: session handle closed or released");
+    // A named operation may already be checking whether this cached host is still current.
+    if (operation && this.operationCredential) await this.acquireCredential(operation);
     if (!this.dataPlaneClient && this.dataPlaneCredential?.current()) {
-      const hintedEndpoint = await this.dataPlaneEndpointHints.resolve(async () => {
-        await this.renewDataPlaneCredential();
-        return this.dataPlaneEndpoint;
-      });
+      const hintedEndpoint = operation
+        ? this.dataPlaneEndpointHints.current()
+        : await this.dataPlaneEndpointHints.resolve(async () => {
+            await this.renewDataPlaneCredential();
+            return this.dataPlaneEndpoint;
+          });
       if (!this.dataPlaneClient && hintedEndpoint) {
         this.configureDataPlane({ endpoint: hintedEndpoint }, true);
       }
     }
-    if (!this.dataPlaneClient) await this.renewDataPlaneCredential();
-    // The session moved to another host after its credential was issued: get one for the endpoint it serves on now.
+    if (!this.dataPlaneClient) await this.acquireCredential(operation);
+    // The session moved to another host, or background renewal could not run before the credential expired.
     if (
       this.dataPlaneClient &&
       this.dataPlaneCredential &&
-      !this.dataPlaneCredential.currentFor(this.dataPlaneEndpoint).bound
+      (!this.dataPlaneCredential.currentFor(this.dataPlaneEndpoint).bound || this.dataPlaneCredential.expired())
     ) {
-      await this.renewDataPlaneCredential();
+      await this.acquireCredential(operation);
     }
-    if (verifyServing && this.dataPlaneClient) await this.ensureDataPlaneServing(this.dataPlaneClient);
+    // A reset during the probe can bind another host, which needs its own.
+    while (verifyServing && this.dataPlaneClient && this.dataPlaneClient !== this.dataPlaneVerifiedClient)
+      await this.ensureDataPlaneServing(this.dataPlaneClient, operation?.signal);
     return this.dataPlaneClient;
   }
 
-  async requireDataPlane(verifyServing = true): Promise<Client<typeof SandboxSessionDataPlaneService>> {
-    const dataPlane = await this.ensureDataPlane(verifyServing);
+  async requireDataPlane(
+    verifyServing = true,
+    operation?: GuestOperation,
+  ): Promise<Client<typeof SandboxSessionDataPlaneService>> {
+    if (operation?.user) {
+      if (operation.kind === "run") await this.requireRunAsUser(operation.signal);
+      else await this.requireFileUser(operation.user);
+    }
+    const dataPlane = await this.ensureDataPlane(verifyServing, operation);
+    // A wake or host move can replace the credential that passed the initial check.
+    if (operation?.user) this.checkHostSupport(operation.kind);
     if (!dataPlane) throw new Error("sandbox: data-plane endpoint unavailable");
     return dataPlane;
   }
 
   // The shared data-plane client followed by up to count-1 clients on their own connections to the same host.
   async requireDataPlaneLanes(count: number): Promise<Client<typeof SandboxSessionDataPlaneService>[]> {
-    const primary = await this.requireDataPlane();
+    const primary = await this.requireDataPlane(true, { kind: "file" });
     const credential = this.dataPlaneCredential;
     // A close or endpoint reset during the await would leave new lanes that nothing releases.
     if (this.dataPlaneClosed || this.dataPlaneClient !== primary || !credential || !this.dataPlaneEndpoint) {
@@ -567,28 +602,33 @@ export class Session implements SessionHandle, AsyncDisposable {
   }
 
   // Probe the edge until it stops returning the transient cold-start 404 (Edge applies the route async).
-  private async ensureDataPlaneServing(client: Client<typeof SandboxSessionDataPlaneService>): Promise<void> {
-    if (this.dataPlaneVerifiedClient === client) return;
+  private async ensureDataPlaneServing(
+    client: Client<typeof SandboxSessionDataPlaneService>,
+    signal?: AbortSignal,
+  ): Promise<void> {
     let lastErr: unknown;
     const deadline = Date.now() + this.dataPlaneReadyTimeoutMs;
     for (let attempt = 0; Date.now() < deadline; attempt++) {
+      signal?.throwIfAborted();
+      if (this.dataPlaneClient !== client) return;
       try {
         await client.stat(
           create(SandboxSessionDataPlaneServiceStatRequestSchema, {
             request: create(StatRequestSchema, { sessionId: this.id, path: "/home/tenki" }),
           }),
+          { signal },
         );
-        this.dataPlaneVerifiedClient = client;
-        return;
       } catch (err) {
-        // Any response other than edge-not-ready (success OR an app-level error) proves the route serves.
-        if (!isDataPlaneEdgeNotReady(err)) {
-          this.dataPlaneVerifiedClient = client;
-          return;
+        // An application error also proves the route serves.
+        if (isDataPlaneEdgeNotReady(err)) {
+          lastErr = err;
+          await sleepReadyBackoff(attempt, deadline, signal);
+          continue;
         }
-        lastErr = err;
-        await sleepReadyBackoff(attempt, deadline);
       }
+      signal?.throwIfAborted();
+      this.markDataPlaneServing(client);
+      return;
     }
     throw dataPlaneNotReadyError(lastErr);
   }
@@ -634,6 +674,9 @@ export class Session implements SessionHandle, AsyncDisposable {
   }
 
   private resetDataPlane(): void {
+    this.dataPlaneGeneration++;
+    this.fileUserSupported = false;
+    this.runAsUserSupported = false;
     this.dataPlaneCredential?.stop();
     closeDataPlaneConnection(this.dataPlaneClient);
     this.closeDataPlaneLanes();
@@ -688,56 +731,98 @@ export class Session implements SessionHandle, AsyncDisposable {
    * Refuses a named exec user before anything runs when the session's host would ignore it and run the command as
    * the session user. A credential minted before the session was placed says no, so it renews once before refusing.
    */
-  async requireRunAsUser(): Promise<void> {
-    await this.requireHostSupport(() => this.runAsUserSupported, "run", RUN_AS_USER_UNSUPPORTED);
+  async requireRunAsUser(signal?: AbortSignal): Promise<void> {
+    await this.requireHostSupport({ kind: "run", signal });
   }
 
   /** Refuses a file call that names a user when the session's host would act on it as the session user. */
   async requireFileUser(user: string | undefined): Promise<void> {
     if (!user) return;
-    await this.requireHostSupport(() => this.fileUserSupported, "file", FILE_USER_UNSUPPORTED);
+    await this.requireHostSupport({ kind: "file" });
   }
 
-  private async requireHostSupport(supported: () => boolean, primitive: string, message: string): Promise<void> {
-    if (this.dataPlaneClosed) throw new Error("sandbox: session handle closed or released");
-    if (supported()) return;
-    await this.renewDataPlaneCredential();
-    if (this.dataPlaneClosed) throw new Error("sandbox: session handle closed or released");
-    if (!supported()) {
-      throw new CapabilityUnavailableError(primitive, message);
+  private async requireHostSupport(operation: GuestOperation): Promise<void> {
+    // A plain bootstrap can return a pre-placement grant. A resume already mints a fresh one.
+    for (let pending = this.operationCredential; pending; pending = this.operationCredential) {
+      if (this.dataPlaneClosed) break;
+      await this.acquireCredential(operation);
+      if (pending.refreshed) return this.checkHostSupport(operation.kind);
     }
+    if (this.dataPlaneClosed) throw new Error("sandbox: session handle closed or released");
+    if (operation.kind === "file" ? this.fileUserSupported : this.runAsUserSupported) return;
+    await this.acquireCredential(operation, true);
+    this.checkHostSupport(operation.kind);
   }
 
-  async renewDataPlaneCredential(): Promise<boolean> {
+  private checkHostSupport(kind: GuestOperation["kind"]): void {
+    if (this.dataPlaneClosed) throw new Error("sandbox: session handle closed or released");
+    if (kind === "file" && !this.fileUserSupported) throw new CapabilityUnavailableError(kind, FILE_USER_UNSUPPORTED);
+    if (kind === "run" && !this.runAsUserSupported) throw new CapabilityUnavailableError(kind, RUN_AS_USER_UNSUPPORTED);
+  }
+
+  // Share the entire lookup so a late PAUSED response cannot start a second resume.
+  private acquireCredential(operation?: GuestOperation, refreshed = false): Promise<boolean> {
+    if (!operation) return this.renewDataPlaneCredential();
+    operation.signal?.throwIfAborted();
+    if (this.operationCredential) {
+      this.operationCredential.callers.push(operation.signal);
+      return this.operationCredential.result;
+    }
+    const callers = [operation.signal];
+    const result = this.renewDataPlaneCredential(true, callers)
+      .catch(async (err) => {
+        if (!this.autoResume || !isPausedSessionStateError(err)) throw err;
+        await this.resumeWithAsync(false, callers);
+        pending.refreshed = true;
+        return this.renewDataPlaneCredential(true, callers);
+      })
+      .finally(() => {
+        this.operationCredential = undefined;
+      });
+    const pending = { result, callers, refreshed };
+    this.operationCredential = pending;
+    return result;
+  }
+
+  async renewDataPlaneCredential(foreground = false, callers?: (AbortSignal | undefined)[]): Promise<boolean> {
     if (this.dataPlaneClosed) return false;
+    const initialGeneration = this.dataPlaneGeneration;
     const deadline = Date.now() + this.dataPlaneReadyTimeoutMs;
     let lastErr: unknown;
     for (let attempt = 0; !this.dataPlaneClosed && Date.now() < deadline; attempt++) {
+      throwIfAllAborted(callers);
+      // A refresh can invalidate a lookup. Only a pending operation still needs a credential.
+      const generation = this.dataPlaneGeneration;
+      if (!foreground && generation !== initialGeneration) return false;
+      const request = ++this.credentialRequest;
       try {
         const resp = await this.rpcClient.createSessionCredential(
           create(CreateSessionCredentialRequestSchema, { sessionId: this.id }),
         );
         if (this.dataPlaneClosed) return false;
-        switch (resp.routeStatus) {
-          case DataPlaneRouteStatus.FAILED:
-            throw terminalDataPlaneNotReadyError();
-          case DataPlaneRouteStatus.NOT_READY:
-            if (resp.dataPlaneEndpoint?.trim()) {
-              this.applyDataPlaneResponse(resp.dataPlaneEndpoint, resp.credential, resp.routeStatus);
-              return true;
-            }
-            lastErr = dataPlaneNotReadyError(undefined);
-            await sleepReadyBackoff(attempt, deadline);
-            continue;
-          default:
-            this.applyDataPlaneResponse(resp.dataPlaneEndpoint, resp.credential, resp.routeStatus);
-            return true;
+        if (generation !== this.dataPlaneGeneration) continue;
+        if (request < this.appliedCredentialRequest) return true;
+        if (resp.routeStatus === DataPlaneRouteStatus.FAILED) throw terminalDataPlaneNotReadyError();
+        if (resp.routeStatus === DataPlaneRouteStatus.NOT_READY && !resp.dataPlaneEndpoint?.trim()) {
+          lastErr = dataPlaneNotReadyError(undefined);
+          await sleepReadyBackoff(attempt, deadline);
+          continue;
         }
+        this.applyDataPlaneResponse(resp.dataPlaneEndpoint, resp.credential, resp.routeStatus);
+        this.appliedCredentialRequest = request;
+        return true;
       } catch (err) {
         if (this.dataPlaneClosed) return false;
+        if (generation !== this.dataPlaneGeneration) continue;
+        if (request < this.appliedCredentialRequest) return true;
         const mapped = mapError(err);
+        if (isPausedSessionStateError(mapped)) {
+          // Even with no host bound yet, an earlier lookup may still return the one this pause retired.
+          this.resetDataPlane();
+          throw mapped;
+        }
+        if (isStoppedSessionStateError(mapped)) throw mapped;
         if (mapped instanceof DataPlaneNotReadyError || mapped instanceof InvalidStateError) {
-          if (isPausedSessionStateError(mapped)) throw mapped;
           if (mapped instanceof DataPlaneNotReadyError && mapped.terminal) throw mapped;
           lastErr = mapped;
           await sleepReadyBackoff(attempt, deadline);
@@ -750,7 +835,18 @@ export class Session implements SessionHandle, AsyncDisposable {
     throw dataPlaneNotReadyError(lastErr);
   }
 
+  // A PAUSED response that crossed a reset may predate a resume, so re-read instead of committing it.
+  private async applyUpdate(proto: SandboxSession, generation: number): Promise<void> {
+    if (proto.state === ProtoSessionState.PAUSED && generation !== this.dataPlaneGeneration) {
+      // The write already landed, so a failed read must not make the caller repeat it.
+      await this.refetch().catch(() => {});
+      return;
+    }
+    this.applyProto(proto);
+  }
+
   private applyProto(proto: SandboxSession): void {
+    if (proto.state === ProtoSessionState.PAUSED) this.resetDataPlane();
     this.name = proto.name;
     this.state = sessionStateFromProto(proto.state);
     this.ownerType = proto.ownerType;
@@ -919,7 +1015,6 @@ export class Session implements SessionHandle, AsyncDisposable {
     const user = options?.user ?? "";
     const caller = options?.signal;
     caller?.throwIfAborted();
-    if (user) await uploadRequest(this, caller, () => this.requireFileUser(user), "readiness");
     if (content.byteLength > MAX_UNARY_FILE_BYTES) {
       const { mode, parallel, resumable } = await largeWriteTarget(this, path, user, caller);
       if (!user && (resumable || (parallel && !this.parallelWritesUnavailable))) {
@@ -927,12 +1022,12 @@ export class Session implements SessionHandle, AsyncDisposable {
         if (outcome === "written") return;
         if (outcome === "unsupported") this.parallelWritesUnavailable = true;
       }
-      const client = await uploadRequest(this, caller, () => this.requireDataPlane(), "readiness");
+      const client = await uploadDataPlane(this, user, caller);
       await streamWrite(client, this, path, content, { mode, user, signal: caller });
       return;
     }
     const request = create(WriteFileRequestSchema, { sessionId: this.id, path, content, user });
-    const dataPlane = await uploadRequest(this, caller, () => this.requireDataPlane(), "readiness");
+    const dataPlane = await uploadDataPlane(this, user, caller);
     const resp = await uploadRequest(this, caller, (signal, progress) => {
       progress(content.byteLength);
       return dataPlane.writeFile(create(SandboxSessionDataPlaneServiceWriteFileRequestSchema, { request }), { signal });
@@ -943,10 +1038,9 @@ export class Session implements SessionHandle, AsyncDisposable {
   /** `user` names the guest account the read acts as, such as "root"; omitted uses the session's default user. */
   async readFile(path: string, options?: FileUserOptions): Promise<Uint8Array> {
     const user = options?.user ?? "";
-    if (user) await this.requireFileUser(user);
     try {
       const request = create(ReadFileRequestSchema, { sessionId: this.id, path, user });
-      const dataPlane = await this.requireDataPlane();
+      const dataPlane = await this.requireDataPlane(true, { kind: "file", user });
       const resp = (await dataPlane.readFile(create(SandboxSessionDataPlaneServiceReadFileRequestSchema, { request })))
         .response!;
       return new Uint8Array(resp.content);
@@ -991,13 +1085,16 @@ export class Session implements SessionHandle, AsyncDisposable {
   }
 
   private async waitReadyStream(timeoutMs: number, signal?: AbortSignal): Promise<void> {
+    const generation = this.dataPlaneGeneration;
     // WaitSession ends at readiness or termination; consume its trailers to release the RPC deadline.
     for await (const resp of this.rpcClient.waitSession(create(WaitSessionRequestSchema, { sessionId: this.id }), {
       timeoutMs,
       signal,
     })) {
       signal?.throwIfAborted();
+      if (generation !== this.dataPlaneGeneration) throw new WaitStreamEndedError("session changed while waiting");
       if (resp.session) this.applyProto(resp.session);
+      if (this.state === "PAUSED") throw new WaitStreamEndedError("session paused while waiting");
       this.applyDataPlaneResponse(resp.dataPlaneEndpoint, resp.credential, resp.routeStatus);
       // WaitSession closes after its final state; consume EOF to release the RPC deadline.
     }
@@ -1016,11 +1113,10 @@ export class Session implements SessionHandle, AsyncDisposable {
       if (signal?.aborted) throw mapError(signal.reason);
       let polled = false;
       try {
-        const resp = await this.rpcClient.getSession(create(GetSessionRequestSchema, { sessionId: this.id }), {
+        await this.refetch({
           timeoutMs: Math.max(1, Math.min(WAIT_POLL_ATTEMPT_TIMEOUT_MS, deadline - Date.now())),
           signal,
         });
-        if (resp.session) this.applyProto(resp.session);
         polled = true;
       } catch (err) {
         if (signal?.aborted || !isRetryableWaitPollError(err)) throw mapError(err);
@@ -1064,8 +1160,7 @@ export class Session implements SessionHandle, AsyncDisposable {
     while (Date.now() < deadline) {
       signal?.throwIfAborted();
       try {
-        const resp = await this.rpcClient.getSession(create(GetSessionRequestSchema, { sessionId: this.id }));
-        if (resp.session) this.applyProto(resp.session);
+        await this.refetch();
       } catch {
         // tolerate not-found during polling (read-replica lag)
       }
@@ -1109,8 +1204,7 @@ export class Session implements SessionHandle, AsyncDisposable {
       signal?.throwIfAborted();
       let polled = true;
       try {
-        const resp = await this.rpcClient.getSession(create(GetSessionRequestSchema, { sessionId: this.id }));
-        if (resp.session) this.applyProto(resp.session);
+        await this.refetch();
       } catch (err) {
         const mapped = mapError(err);
         if (!(mapped instanceof SessionNotFoundError || mapped instanceof UnavailableError)) throw mapped;
@@ -1193,6 +1287,7 @@ export class Session implements SessionHandle, AsyncDisposable {
   }
 
   async extend(additionalMs: number): Promise<void> {
+    const generation = this.dataPlaneGeneration;
     try {
       const resp = await this.rpcClient.extendSession(
         create(ExtendSessionRequestSchema, {
@@ -1200,16 +1295,24 @@ export class Session implements SessionHandle, AsyncDisposable {
           additionalDuration: durationFromMs(additionalMs),
         }),
       );
-      if (resp.session) this.applyProto(resp.session);
+      if (resp.session) await this.applyUpdate(resp.session, generation);
     } catch (err) {
       throw mapError(err);
     }
   }
 
+  private async refetch(options?: CallOptions): Promise<void> {
+    const get = () => this.rpcClient.getSession(create(GetSessionRequestSchema, { sessionId: this.id }), options);
+    const generation = this.dataPlaneGeneration;
+    let resp = await get();
+    // A PAUSED read that crossed a reset may predate a resume, so confirm it before retiring the live host.
+    if (resp.session?.state === ProtoSessionState.PAUSED && generation !== this.dataPlaneGeneration) resp = await get();
+    if (resp.session) this.applyProto(resp.session);
+  }
+
   async refresh(): Promise<void> {
     try {
-      const resp = await this.rpcClient.getSession(create(GetSessionRequestSchema, { sessionId: this.id }));
-      if (resp.session) this.applyProto(resp.session);
+      await this.refetch();
     } catch (err) {
       throw mapError(err);
     }
@@ -1405,13 +1508,14 @@ export class Session implements SessionHandle, AsyncDisposable {
       updateReq.maxDuration = durationFromMs(options.maxDurationMs);
     }
 
+    const generation = this.dataPlaneGeneration;
     let resp;
     try {
       resp = await this.rpcClient.updateSession(create(UpdateSessionRequestSchema, updateReq));
     } catch (err) {
       throw mapError(err);
     }
-    if (resp.session) this.applyProto(resp.session);
+    if (resp.session) await this.applyUpdate(resp.session, generation);
     const warnings = sandboxWarningsFromProto(resp.warnings);
     this.warnings.splice(0, this.warnings.length, ...warnings);
     emitWarnings(this.warningHandler, warnings);
@@ -1569,14 +1673,17 @@ export class Session implements SessionHandle, AsyncDisposable {
     return this.resumeWithAsync(true);
   }
 
-  private async resumeWithAsync(async: boolean): Promise<void> {
+  private async resumeWithAsync(async: boolean, callers?: (AbortSignal | undefined)[]): Promise<void> {
     const deadline = Date.now() + RESUME_RETRY_BUDGET_MS;
     let backoff = RESUME_RETRY_INITIAL_BACKOFF_MS;
     for (;;) {
+      if (callers && this.dataPlaneClosed) throw new Error("sandbox: session handle closed or released");
+      throwIfAllAborted(callers);
       try {
         const resp = await this.rpcClient.resumeSession(
           create(ResumeSessionRequestSchema, { sessionId: this.id, async }),
         );
+        if (callers && this.dataPlaneClosed) throw new Error("sandbox: session handle closed or released");
         if (resp.session) this.applyProto(resp.session);
         this.resetDataPlane();
         return;
@@ -1666,6 +1773,7 @@ export class Session implements SessionHandle, AsyncDisposable {
       [],
       this.warningHandler,
       this.uploadOptions,
+      this.autoResume,
     );
   }
 
@@ -1889,6 +1997,11 @@ function maxOutputBytesFrom(options?: ExecOptions): number {
     throw new InvalidArgumentError(`maxOutputBytes must be a non-negative integer, got ${maxOutputBytes}`);
   }
   return maxOutputBytes;
+}
+
+/** Work shared by several callers stops only when none of them is left. */
+function throwIfAllAborted(callers?: (AbortSignal | undefined)[]): void {
+  if (callers?.every((signal) => signal?.aborted)) throw callers[0]?.reason;
 }
 
 /** A timed-out run can arrive as exitCode 0, so timedOut outranks the exit code. */

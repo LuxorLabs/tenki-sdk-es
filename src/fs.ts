@@ -86,13 +86,19 @@ export async function readFileStream(
   });
 
   // Refuse a named user when the call is made, as the other file calls do, not when the stream is first read.
-  if (options?.user) await session.requireFileUser(options.user);
+  const namedClient = options?.user
+    ? await session.requireDataPlane(true, { kind: "file", user: options.user })
+    : undefined;
+  const abort = new AbortController();
   return new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
-        const dataPlane = await session.requireDataPlane();
+        const dataPlane = namedClient ?? (await session.requireDataPlane(true, { kind: "file", signal: abort.signal }));
+        if (abort.signal.aborted) return;
         const responses = unwrapReadFileStream(
-          dataPlane.readFileStream(create(SandboxSessionDataPlaneServiceReadFileStreamRequestSchema, { request })),
+          dataPlane.readFileStream(create(SandboxSessionDataPlaneServiceReadFileStreamRequestSchema, { request }), {
+            signal: abort.signal,
+          }),
         );
         for await (const frame of responses) {
           if (frame.data.byteLength > 0) controller.enqueue(frame.data);
@@ -102,6 +108,9 @@ export async function readFileStream(
       } catch (err) {
         controller.error(mapError(err));
       }
+    },
+    cancel(reason) {
+      abort.abort(reason);
     },
   });
 }
@@ -183,6 +192,15 @@ export async function readFileParallel(session: Session, path: string, size: num
   return content;
 }
 
+export function uploadDataPlane(session: Session, user?: string, caller?: AbortSignal): Promise<DataPlaneClient> {
+  return uploadRequest(
+    session,
+    caller,
+    (signal) => session.requireDataPlane(true, { kind: "file", user, signal }),
+    "readiness",
+  );
+}
+
 export async function largeWriteTarget(
   session: Session,
   path: string,
@@ -190,7 +208,7 @@ export async function largeWriteTarget(
   caller?: AbortSignal,
 ): Promise<{ mode: number; parallel: boolean; resumable: boolean }> {
   const request = create(StatRequestSchema, { sessionId: session.id, path, user });
-  const dataPlane = await uploadRequest(session, caller, () => session.requireDataPlane(), "readiness");
+  const dataPlane = await uploadDataPlane(session, user, caller);
   const stat = await uploadRequest(
     session,
     caller,
@@ -229,10 +247,9 @@ export async function writeFileStream(
   const caller = options?.signal;
   try {
     caller?.throwIfAborted();
-    if (options?.user) await uploadRequest(session, caller, () => session.requireFileUser(options.user), "readiness");
     const negotiate = !options?.user && !options?.privileged && options?.truncate !== false;
     const resumable = negotiate && (await largeWriteTarget(session, path, "", caller)).resumable;
-    const client = await uploadRequest(session, caller, () => session.requireDataPlane(), "readiness");
+    const client = await uploadDataPlane(session, options?.user, caller);
     if (!resumable) {
       await streamWrite(client, session, path, data, options);
       return;
@@ -502,9 +519,8 @@ function parallelWritesUnavailable(err: unknown): boolean {
 
 export async function stat(session: Session, path: string, options?: FileUserOptions): Promise<FileInfo> {
   try {
-    if (options?.user) await session.requireFileUser(options.user);
     const request = create(StatRequestSchema, { sessionId: session.id, path, user: options?.user ?? "" });
-    const dataPlane = await session.requireDataPlane();
+    const dataPlane = await session.requireDataPlane(true, { kind: "file", user: options?.user });
     const resp: StatResponse = (
       await dataPlane.stat(create(SandboxSessionDataPlaneServiceStatRequestSchema, { request }))
     ).response!;
@@ -527,7 +543,6 @@ export async function stat(session: Session, path: string, options?: FileUserOpt
 
 export async function mkdir(session: Session, path: string, options?: FileUserOptions): Promise<void> {
   try {
-    if (options?.user) await session.requireFileUser(options.user);
     const request = create(MkdirRequestSchema, {
       sessionId: session.id,
       path,
@@ -535,7 +550,7 @@ export async function mkdir(session: Session, path: string, options?: FileUserOp
       recursive: true,
       user: options?.user ?? "",
     });
-    const dataPlane = await session.requireDataPlane();
+    const dataPlane = await session.requireDataPlane(true, { kind: "file", user: options?.user });
     await dataPlane.mkdir(create(SandboxSessionDataPlaneServiceMkdirRequestSchema, { request }));
   } catch (err) {
     throw mapError(err);
@@ -544,14 +559,13 @@ export async function mkdir(session: Session, path: string, options?: FileUserOp
 
 export async function remove(session: Session, path: string, options?: FileUserOptions): Promise<void> {
   try {
-    if (options?.user) await session.requireFileUser(options.user);
     const request = create(RemoveRequestSchema, {
       sessionId: session.id,
       path,
       recursive: true,
       user: options?.user ?? "",
     });
-    const dataPlane = await session.requireDataPlane();
+    const dataPlane = await session.requireDataPlane(true, { kind: "file", user: options?.user });
     await dataPlane.remove(create(SandboxSessionDataPlaneServiceRemoveRequestSchema, { request }));
   } catch (err) {
     throw mapError(err);
@@ -560,14 +574,13 @@ export async function remove(session: Session, path: string, options?: FileUserO
 
 export async function list(session: Session, path: string, options?: ListOptions): Promise<FileInfo[]> {
   try {
-    if (options?.user) await session.requireFileUser(options.user);
     const request = create(ListRequestSchema, {
       sessionId: session.id,
       path,
       includeHidden: options?.includeHidden ?? false,
       user: options?.user ?? "",
     });
-    const dataPlane = await session.requireDataPlane();
+    const dataPlane = await session.requireDataPlane(true, { kind: "file", user: options?.user });
     const resp: ListResponse = (
       await dataPlane.list(create(SandboxSessionDataPlaneServiceListRequestSchema, { request }))
     ).response!;

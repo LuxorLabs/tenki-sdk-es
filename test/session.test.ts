@@ -5,7 +5,9 @@ import { Code, ConnectError, createRouterTransport } from "@connectrpc/connect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { TenkiSandbox } from "../src/client.js";
+import * as transport from "../src/data-plane.js";
 import {
+  CapabilityUnavailableError,
   DataPlaneNotReadyError,
   FileNotFoundError,
   InvalidStateError,
@@ -378,6 +380,46 @@ describe("Session streaming", () => {
     const session = makeSession(rpcClient, makeDataPlaneRunClient());
     await session.waitReady(1_000);
     expect(streamFinished).toHaveBeenCalledOnce();
+  });
+
+  it("discards stale WaitSession metadata and credentials after a pause", async () => {
+    const rpc = makeRpcClient();
+    const session = makeSession(rpc, makeDataPlaneRunClient());
+    rpc.getSession = getSessionStates([SessionState.PAUSED, SessionState.TERMINATED], "host lost");
+    const waitSession = rpc.waitSession;
+    rpc.waitSession = vi.fn(() =>
+      (async function* () {
+        await session.refresh();
+        yield* waitSession();
+      })(),
+    );
+    const connect = vi.spyOn(transport, "createDataPlaneClient");
+
+    await expect(session.waitReady(1_000)).rejects.toThrow("host lost");
+    expect(session.state).toBe("TERMINATED");
+    expect(connect).not.toHaveBeenCalled();
+    expect(session.dataPlaneRPC()).toBeUndefined();
+  });
+
+  it("skips the retired endpoint on a paused frame and polls for readiness", async () => {
+    const rpc = makeRpcClient();
+    const session = makeSession(rpc, makeDataPlaneRunClient());
+    rpc.waitSession = vi.fn(() =>
+      (async function* () {
+        yield create(WaitSessionResponseSchema, {
+          session: sessionProtoInState(SessionState.PAUSED),
+          dataPlaneEndpoint: "http://retired.test",
+          credential: create(SessionCredentialSchema, { credential: "retired" }),
+        });
+        throw new Error("continued reading a stale stream");
+      })(),
+    );
+    const connect = vi.spyOn(transport, "createDataPlaneClient");
+    await session.waitReady(1_000);
+    expect(rpc.getSession).toHaveBeenCalledOnce();
+    expect(session.state).toBe("RUNNING");
+    expect(connect).not.toHaveBeenCalled();
+    expect(session.dataPlaneRPC()).toBeUndefined();
   });
 
   it("waitReady includes terminalError", async () => {
@@ -1751,6 +1793,596 @@ describe("Session pause", () => {
 
     expect(rpcClient.getSession).toHaveBeenCalledTimes(2);
     expect(session.state).toBe("PAUSED");
+  });
+});
+
+describe("automatic resume", () => {
+  const paused = new ConnectError("session not RUNNING (state=PAUSED)", Code.FailedPrecondition);
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("shares a wake and a fresh credential across file calls and commands after a pause", async () => {
+    const rpc = makeRpcClient();
+    rpc.getSession = getSessionStates([SessionState.PAUSED]);
+    const old = makeDataPlaneRunClient();
+    const session = makeSession(rpc, old);
+    await session.refresh();
+    const resumed = makeDataPlaneRunClient();
+    vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(resumed as never);
+    rpc.createSessionCredential.mockImplementation(async () => {
+      if (session.state === "PAUSED") throw paused;
+      return create(CreateSessionCredentialResponseSchema, {
+        credential: { credential: "fresh", fileUserSupported: true },
+        dataPlaneEndpoint: "http://new-node.test",
+        routeStatus: DataPlaneRouteStatus.VERIFIED,
+      });
+    });
+
+    const [file, command] = await Promise.all([session.fs.stat("result", { user: "root" }), session.exec("id")]);
+
+    expect(file.path).toBe("result");
+    expect(command.exitCode).toBe(0);
+    expect(session.state).toBe("RUNNING");
+    expect(rpc.createSessionCredential).toHaveBeenCalledTimes(2);
+    expect(rpc.resumeSession).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ sessionId: session.id, async: false }),
+    );
+    expect(old.stat).not.toHaveBeenCalled();
+    expect(old.run).not.toHaveBeenCalled();
+    expect(resumed.stat).toHaveBeenCalledOnce();
+    expect(resumed.run).toHaveBeenCalledOnce();
+    expect(transport.createDataPlaneClient).toHaveBeenCalledOnce();
+    session.release();
+  });
+
+  it("shares a new lookup when refresh observes PAUSED during credential acquisition", async () => {
+    const rpc = makeRpcClient();
+    rpc.getSession = getSessionStates([SessionState.PAUSED]);
+    const session = new Session(rpc as never, sessionProtoInState(SessionState.PAUSED), "lx_test", "");
+    const resumed = makeDataPlaneRunClient();
+    vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(resumed as never);
+    const pending = Promise.withResolvers<never>();
+    rpc.createSessionCredential
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(paused)
+      .mockResolvedValue(makeCredentialResponse(DataPlaneRouteStatus.VERIFIED));
+
+    const first = session.fs.stat("first");
+    await session.refresh();
+    const second = session.fs.stat("second");
+    pending.reject(paused);
+
+    await expect(Promise.all([first, second])).resolves.toMatchObject([{ path: "first" }, { path: "second" }]);
+    expect(rpc.resumeSession).toHaveBeenCalledOnce();
+    expect(rpc.createSessionCredential).toHaveBeenCalledTimes(3);
+    expect(resumed.stat).toHaveBeenCalledTimes(2);
+    session.release();
+  });
+
+  it("discards a stale grant when background renewal observes PAUSED and never wakes twice", async () => {
+    const rpc = makeRpcClient();
+    const old = makeDataPlaneRunClient();
+    const session = makeSession(rpc, old);
+    const pending = Promise.withResolvers<ReturnType<typeof makeCredentialResponse>>();
+    rpc.createSessionCredential.mockReturnValueOnce(pending.promise).mockRejectedValue(paused);
+
+    const file = session.fs.stat("result", { user: "root" });
+    const command = session.exec("pwd");
+    await expect(session.renewDataPlaneCredential()).rejects.toBeInstanceOf(InvalidStateError);
+    expect(rpc.resumeSession).not.toHaveBeenCalled();
+    pending.resolve(makeCredentialResponse(DataPlaneRouteStatus.VERIFIED));
+
+    await expect(file).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(command).rejects.toBeInstanceOf(InvalidStateError);
+    expect(rpc.resumeSession).toHaveBeenCalledOnce();
+    expect(rpc.createSessionCredential).toHaveBeenCalledTimes(4);
+    expect(old.stat).not.toHaveBeenCalled();
+    expect(old.run).not.toHaveBeenCalled();
+    session.release();
+  });
+
+  it("shares one capability refresh when named callers join a plain bootstrap", async () => {
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "");
+    const dataPlane = makeDataPlaneRunClient();
+    vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(dataPlane as never);
+    const placed = makeCredentialResponse(DataPlaneRouteStatus.VERIFIED);
+    placed.credential!.fileUserSupported = true;
+    placed.credential!.runAsUserSupported = true;
+    rpc.createSessionCredential
+      .mockResolvedValueOnce(makeCredentialResponse(DataPlaneRouteStatus.VERIFIED))
+      .mockResolvedValue(placed);
+
+    const calls = [session.fs.stat("first"), session.fs.stat("second", { user: "root" }), session.requireRunAsUser()];
+    await Promise.all(calls);
+    expect(rpc.createSessionCredential).toHaveBeenCalledTimes(2);
+    expect(dataPlane.stat).toHaveBeenCalledTimes(2);
+    session.release();
+  });
+
+  it("refreshes capabilities after a named caller joins consecutive plain bootstraps", async () => {
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "");
+    const dataPlane = makeDataPlaneRunClient();
+    vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(dataPlane as never);
+    const placed = makeCredentialResponse(DataPlaneRouteStatus.VERIFIED);
+    placed.credential!.fileUserSupported = true;
+    rpc.createSessionCredential.mockResolvedValue(placed);
+    const plain = () => {
+      const done = Promise.withResolvers<boolean>();
+      return { done, pending: { result: done.promise, callers: [] as unknown[], refreshed: false } };
+    };
+    const first = plain();
+    const second = plain();
+    const slot = session as unknown as { operationCredential?: unknown };
+    slot.operationCredential = first.pending;
+
+    const named = session.fs.stat("named", { user: "root" });
+    await vi.waitFor(() => expect(first.pending.callers).toHaveLength(1));
+    // Another caller's plain bootstrap takes the slot just as the first one finishes.
+    slot.operationCredential = second.pending;
+    first.done.resolve(true);
+    await vi.waitFor(() => expect(second.pending.callers).toHaveLength(1));
+    slot.operationCredential = undefined;
+    second.done.resolve(true);
+
+    await expect(named).resolves.toMatchObject({ path: "named" });
+    expect(rpc.createSessionCredential).toHaveBeenCalledOnce();
+    session.release();
+  });
+
+  it("uses a shared post-resume grant as the named caller's capability refresh", async () => {
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "");
+    const dataPlane = makeDataPlaneRunClient();
+    vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(dataPlane as never);
+    rpc.createSessionCredential
+      .mockRejectedValueOnce(paused)
+      .mockResolvedValue(makeCredentialResponse(DataPlaneRouteStatus.VERIFIED));
+    await Promise.all([
+      expect(session.fs.stat("first")).resolves.toMatchObject({ path: "first" }),
+      expect(session.fs.stat("second", { user: "root" })).rejects.toBeInstanceOf(CapabilityUnavailableError),
+    ]);
+    expect(rpc.createSessionCredential).toHaveBeenCalledTimes(2);
+    expect(rpc.resumeSession).toHaveBeenCalledOnce();
+    expect(dataPlane.stat).toHaveBeenCalledOnce();
+    session.release();
+  });
+
+  it.each(["grant", "pause"])("ignores a late background %s after a newer grant", async (result) => {
+    const rpc = makeRpcClient();
+    const session = makeSession(rpc, makeDataPlaneRunClient());
+    const pending = Promise.withResolvers<ReturnType<typeof makeCredentialResponse>>();
+    const fresh = makeCredentialResponse(DataPlaneRouteStatus.VERIFIED, "http://fresh.test");
+    fresh.credential!.fileUserSupported = true;
+    rpc.createSessionCredential.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(fresh);
+    const connect = vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(makeDataPlaneRunClient() as never);
+
+    const background = session.renewDataPlaneCredential();
+    await session.fs.stat("first", { user: "root" });
+    if (result === "pause") pending.reject(paused);
+    else pending.resolve(makeCredentialResponse(DataPlaneRouteStatus.VERIFIED, "http://old.test"));
+    await expect(background).resolves.toBe(true);
+    await session.fs.stat("second", { user: "root" });
+    expect(connect).toHaveBeenCalledOnce();
+    expect(rpc.createSessionCredential).toHaveBeenCalledTimes(2);
+    session.release();
+  });
+
+  it.each([
+    { read: "refresh", confirmed: SessionState.RUNNING, state: "RUNNING" },
+    { read: "waitResumed", confirmed: SessionState.RUNNING, state: "RUNNING" },
+    { read: "refresh", confirmed: SessionState.PAUSED, state: "PAUSED" },
+  ] as const)("confirms a PAUSED $read that crossed a resume ($state)", async ({ read, confirmed, state }) => {
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, sessionProtoInState(SessionState.PAUSED), "lx_test", "");
+    const resumed = makeDataPlaneRunClient();
+    vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(resumed as never);
+    rpc.createSessionCredential
+      .mockRejectedValueOnce(paused)
+      .mockResolvedValue(makeCredentialResponse(DataPlaneRouteStatus.VERIFIED));
+    const states = getSessionStates([SessionState.PAUSED, confirmed]);
+    rpc.getSession = vi
+      .fn(() => states())
+      .mockImplementationOnce(async () => {
+        const resp = await states();
+        await session.fs.stat("file");
+        return resp;
+      });
+
+    await session[read]();
+    expect(session.state).toBe(state);
+    expect(states).toHaveBeenCalledTimes(2);
+    expect(session.dataPlaneRPC()).toBe(state === "RUNNING" ? resumed : undefined);
+    session.release();
+  });
+
+  it.each([{ replaced: false }, { replaced: true }])(
+    "stops probing a host retired during the edge backoff (replaced: $replaced)",
+    async ({ replaced }) => {
+      const rpc = makeRpcClient();
+      const retired = makeDataPlaneRunClient();
+      const live = makeDataPlaneRunClient();
+      const session = makeSession(rpc, retired);
+      vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(live as never);
+      retired.stat.mockImplementation(async () => {
+        await session.pauseAsync();
+        if (replaced) {
+          rpc.createSessionCredential.mockResolvedValue(makeCredentialResponse(DataPlaneRouteStatus.UNSPECIFIED));
+          await session.renewDataPlaneCredential();
+        }
+        throw new ConnectError("HTTP status 404 Not Found", Code.Unimplemented);
+      });
+
+      const stat = session.fs.stat("file");
+      if (replaced) await expect(stat).resolves.toMatchObject({ path: "file" });
+      else await expect(stat).rejects.toThrow("data-plane endpoint unavailable");
+      expect(retired.stat).toHaveBeenCalledOnce();
+      expect(live.stat).toHaveBeenCalledTimes(replaced ? 2 : 0);
+      session.release();
+    },
+  );
+
+  it("renews an expired credential and resumes before dispatch", async () => {
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "");
+    const old = makeDataPlaneRunClient();
+    const resumed = makeDataPlaneRunClient();
+    vi.spyOn(transport, "createDataPlaneClient")
+      .mockReturnValueOnce(old as never)
+      .mockReturnValue(resumed as never);
+    const expired = makeCredentialResponse(DataPlaneRouteStatus.VERIFIED, "http://old.test");
+    expired.credential!.expiresAt = timestampFromDate(new Date(Date.now() - 1_000));
+    rpc.createSessionCredential
+      .mockResolvedValueOnce(expired)
+      .mockRejectedValueOnce(paused)
+      .mockResolvedValue(makeCredentialResponse(DataPlaneRouteStatus.VERIFIED));
+    await session.renewDataPlaneCredential();
+
+    await expect(session.fs.stat("file")).resolves.toMatchObject({ path: "file" });
+    expect(old.stat).not.toHaveBeenCalled();
+    expect(rpc.resumeSession).toHaveBeenCalledOnce();
+    expect(rpc.createSessionCredential).toHaveBeenCalledTimes(3);
+    session.release();
+  });
+
+  it.each([
+    { write: "extend", readFails: false },
+    { write: "update", readFails: false },
+    { write: "extend", readFails: true },
+  ] as const)(
+    "rereads a PAUSED $write that crossed a resume (read fails: $readFails)",
+    async ({ write, readFails }) => {
+      const rpc = makeRpcClient();
+      const session = makeSession(rpc, makeDataPlaneRunClient());
+      const rebound = makeDataPlaneRunClient();
+      vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(rebound as never);
+      rpc.createSessionCredential.mockResolvedValue(makeCredentialResponse(DataPlaneRouteStatus.VERIFIED));
+      const respond = async () => {
+        await session.pauseAsync();
+        await session.renewDataPlaneCredential();
+        return { session: sessionProtoInState(SessionState.PAUSED), warnings: [] };
+      };
+      Object.assign(rpc, { extendSession: vi.fn(respond), updateSession: vi.fn(respond) });
+      rpc.pauseSession.mockResolvedValue({ session: makeSessionProto() } as never);
+      if (readFails) rpc.getSession.mockRejectedValue(new ConnectError("denied", Code.PermissionDenied));
+
+      await (write === "extend" ? session.extend(1_000) : session.update({ tags: ["tag"] }));
+      expect(session.dataPlaneRPC()).toBe(rebound);
+      expect(session.state).toBe("RUNNING");
+      expect(rpc.getSession).toHaveBeenCalledOnce();
+      session.release();
+    },
+  );
+
+  it("honors the client's opt-out on handles from get", async () => {
+    const resumeSession = vi.fn();
+    const client = new TenkiSandbox({
+      authToken: "lx_test",
+      autoResume: false,
+      transport: createRouterTransport((router) =>
+        router.service(SandboxService, {
+          getSession: () => ({ session: sessionProtoInState(SessionState.PAUSED) }),
+          createSessionCredential: () => {
+            throw paused;
+          },
+          resumeSession,
+        }),
+      ),
+    });
+    const session = await client.get("session-1");
+    await Promise.all([
+      expect(session.readFile("file")).rejects.toBeInstanceOf(InvalidStateError),
+      expect(session.exec("pwd")).rejects.toBeInstanceOf(InvalidStateError),
+    ]);
+    expect(resumeSession).not.toHaveBeenCalled();
+  });
+
+  it("does not wake from background renewal, readiness or a dial", async () => {
+    const rpc = makeRpcClient();
+    const session = makeSession(rpc, makeDataPlaneRunClient());
+    rpc.createSessionCredential.mockRejectedValue(paused);
+    await expect(session.renewDataPlaneCredential()).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(session.ensureDataPlane()).rejects.toBeInstanceOf(InvalidStateError);
+    await expect(session.dial("/tmp/sock")).rejects.toBeInstanceOf(InvalidStateError);
+    expect(rpc.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it("rechecks stale state and propagates a denied wake without dispatch or replay", async () => {
+    const rpc = makeRpcClient();
+    const session = new Session(
+      rpc as never,
+      sessionProtoInState(SessionState.PAUSED),
+      "lx_test",
+      "",
+      undefined,
+      1000,
+      {
+        credential: create(SessionCredentialSchema, { credential: "preissued" }),
+      },
+    );
+    rpc.createSessionCredential
+      .mockRejectedValueOnce(new ConnectError("denied", Code.PermissionDenied))
+      .mockRejectedValue(paused);
+    rpc.resumeSession.mockRejectedValueOnce(new ConnectError("restore failed", Code.Aborted));
+    await expect(session.writeFile("out", "data")).rejects.toThrow("denied");
+    expect(rpc.resumeSession).not.toHaveBeenCalled();
+    await Promise.all([
+      expect(session.writeFile("out", "data")).rejects.toThrow("restore failed"),
+      expect(session.exec("pwd")).rejects.toThrow("restore failed"),
+    ]);
+    expect(rpc.resumeSession).toHaveBeenCalledOnce();
+    await expect(session.mkdir("dir")).rejects.toBeInstanceOf(InvalidStateError);
+    expect(rpc.resumeSession).toHaveBeenCalledTimes(2);
+    expect(rpc.createSessionCredential).toHaveBeenCalledTimes(4);
+  });
+
+  it("does not wake for a read stream cancelled during credential acquisition", async () => {
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "");
+    const pending = Promise.withResolvers<never>();
+    rpc.createSessionCredential.mockReturnValueOnce(pending.promise);
+    const stream = await session.fs.readStream("file");
+    await stream.cancel();
+    pending.reject(paused);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(rpc.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it("stops readiness probes when a reader cancels during the edge backoff", async () => {
+    vi.useFakeTimers();
+    const dataPlane = makeDataPlaneRunClient();
+    dataPlane.stat.mockRejectedValue(new ConnectError("HTTP status 404 Not Found", Code.Unimplemented));
+    const session = makeSession(makeRpcClient(), dataPlane);
+    const stream = await session.fs.readStream("file");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(vi.getTimerCount()).toBe(1);
+    await stream.cancel();
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(dataPlane.stat).toHaveBeenCalledOnce();
+    expect(dataPlane.stat.mock.calls[0]?.[1]?.signal.aborted).toBe(true);
+    expect(session.dataPlaneProvisioningPending(dataPlane as never)).toBe(true);
+  });
+
+  it("does not wake for a command cancelled during credential acquisition", async () => {
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "");
+    const controller = new AbortController();
+    rpc.createSessionCredential.mockImplementation(async () => {
+      await Promise.resolve();
+      controller.abort(new Error("abandoned"));
+      throw paused;
+    });
+    await expect(session.exec("pwd", { signal: controller.signal })).rejects.toThrow("abandoned");
+    expect(rpc.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it("discards a pre-pause grant that lands after PAUSED on a handle with no host yet", async () => {
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "");
+    const connect = vi.spyOn(transport, "createDataPlaneClient");
+    const early = Promise.withResolvers<ReturnType<typeof makeCredentialResponse>>();
+    rpc.createSessionCredential.mockReturnValueOnce(early.promise).mockRejectedValue(paused);
+
+    const lookup = session.renewDataPlaneCredential();
+    await expect(session.renewDataPlaneCredential()).rejects.toBeInstanceOf(InvalidStateError);
+    early.resolve(makeCredentialResponse(DataPlaneRouteStatus.VERIFIED, "http://retired.test"));
+
+    await expect(lookup).resolves.toBe(false);
+    expect(connect).not.toHaveBeenCalled();
+    expect(session.dataPlaneRPC()).toBeUndefined();
+  });
+
+  it.each([
+    { state: "USER_SHUTDOWN", waits: false },
+    { state: "PAUSING", waits: true },
+  ])("does not resume a $state session and waits for it: $waits", async ({ state, waits }) => {
+    vi.useFakeTimers();
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "", undefined, 1_000);
+    rpc.createSessionCredential.mockRejectedValue(
+      new ConnectError(`session not RUNNING (state=${state})`, Code.FailedPrecondition),
+    );
+
+    const failure = session.fs.stat("file").catch((err: unknown) => err);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await failure).toBeInstanceOf(waits ? DataPlaneNotReadyError : InvalidStateError);
+    expect(rpc.createSessionCredential.mock.calls.length > 1).toBe(waits);
+    expect(rpc.resumeSession).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing more when the only caller cancels during the resume", async () => {
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, sessionProtoInState(SessionState.PAUSED), "lx_test", "");
+    const controller = new AbortController();
+    rpc.createSessionCredential.mockRejectedValue(paused);
+    rpc.resumeSession.mockImplementationOnce(async () => {
+      controller.abort(new Error("abandoned"));
+      return create(ResumeSessionResponseSchema, { session: sessionProtoInState(SessionState.RUNNING) });
+    });
+
+    await expect(session.exec("pwd", { signal: controller.signal })).rejects.toThrow("abandoned");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(session.state).toBe("RUNNING");
+    expect(rpc.createSessionCredential).toHaveBeenCalledOnce();
+  });
+
+  it("stops waiting for placement once every caller cancels", async () => {
+    vi.useFakeTimers();
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "", undefined, 60_000);
+    rpc.createSessionCredential.mockResolvedValue(makeCredentialResponse(DataPlaneRouteStatus.NOT_READY, ""));
+    const controllers = [new AbortController(), new AbortController()];
+    const runs = controllers.map(({ signal }) => expect(session.exec("pwd", { signal })).rejects.toThrow("abandoned"));
+
+    await vi.advanceTimersByTimeAsync(0);
+    controllers[0]!.abort(new Error("abandoned"));
+    await vi.advanceTimersByTimeAsync(50);
+    expect(rpc.createSessionCredential).toHaveBeenCalledTimes(2);
+    controllers[1]!.abort(new Error("abandoned"));
+    await vi.advanceTimersByTimeAsync(5_000);
+    await Promise.all(runs);
+    expect(rpc.createSessionCredential).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { retired: false, title: "a resume outlasts the budget" },
+    { retired: true, title: "the host is retired mid-budget" },
+  ])("gives the resumed host a full establishment budget when $title", async ({ retired }) => {
+    vi.useFakeTimers();
+    const budget = 1_000;
+    const notServing = new ConnectError("HTTP status 404 Not Found", Code.Unimplemented);
+    const rpc = makeRpcClient();
+    const old = makeDataPlaneRunClient();
+    const resumed = makeDataPlaneRunClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "", undefined, budget);
+    if (retired) (session as any).dataPlaneClient = old;
+    vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(resumed as never);
+    old.run.mockImplementation(() =>
+      (async function* () {
+        await new Promise((resolve) => setTimeout(resolve, budget - 100));
+        (session as any).resetDataPlane();
+        throw notServing;
+      })(),
+    );
+    const servesAt = budget * 5 + (retired ? budget - 100 : 0) + budget / 2;
+    const started = Date.now();
+    const serve = resumed.run.getMockImplementation()!;
+    resumed.run.mockImplementation((req) =>
+      Date.now() - started < servesAt
+        ? (async function* () {
+            throw notServing;
+          })()
+        : serve(req),
+    );
+    rpc.createSessionCredential
+      .mockRejectedValueOnce(paused)
+      .mockResolvedValue(makeCredentialResponse(DataPlaneRouteStatus.UNSPECIFIED));
+    rpc.resumeSession.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, budget * 5));
+      return create(ResumeSessionResponseSchema, { session: sessionProtoInState(SessionState.RUNNING) });
+    });
+
+    const run = expect(session.exec("id")).resolves.toMatchObject({ exitCode: 0 });
+    await vi.advanceTimersByTimeAsync(budget * 10);
+    await run;
+    expect(old.run).toHaveBeenCalledTimes(retired ? 1 : 0);
+    session.release();
+  });
+
+  it("keeps a live file caller when the command that started the lookup cancels", async () => {
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "");
+    const controller = new AbortController();
+    const resumed = makeDataPlaneRunClient();
+    vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(resumed as never);
+    rpc.createSessionCredential
+      .mockImplementationOnce(async () => {
+        await Promise.resolve();
+        controller.abort(new Error("abandoned"));
+        throw paused;
+      })
+      .mockResolvedValue(makeCredentialResponse(DataPlaneRouteStatus.VERIFIED));
+    const command = session.exec("pwd", { signal: controller.signal });
+    const file = session.fs.stat("result");
+    await expect(command).rejects.toThrow("abandoned");
+    await expect(file).resolves.toMatchObject({ path: "result" });
+    expect(rpc.resumeSession).toHaveBeenCalledOnce();
+    expect(resumed.run).not.toHaveBeenCalled();
+    session.release();
+  });
+
+  it.each(["release", "cancel"])("stops automatic retries after %s", async (action) => {
+    vi.useFakeTimers();
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "");
+    const controller = new AbortController();
+    rpc.createSessionCredential.mockRejectedValue(paused);
+    rpc.resumeSession.mockImplementationOnce(async () => {
+      if (action === "release") session.release();
+      else controller.abort(new Error("abandoned"));
+      throw new ConnectError("try again", Code.Unavailable);
+    });
+    const result = expect(session.exec("pwd", { signal: controller.signal })).rejects.toThrow(
+      action === "release" ? /closed or released/ : /abandoned/,
+    );
+    await vi.advanceTimersByTimeAsync(2_000);
+    await result;
+    expect(rpc.resumeSession).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the terminal state when a resume response arrives after close", async () => {
+    const rpc = {
+      ...makeRpcClient(),
+      terminateSession: async () => ({ session: sessionProtoInState(SessionState.TERMINATED) }),
+    };
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "");
+    rpc.createSessionCredential.mockRejectedValue(paused);
+    rpc.resumeSession.mockImplementationOnce(async () => {
+      await session.close();
+      return create(ResumeSessionResponseSchema, { session: sessionProtoInState(SessionState.RUNNING) });
+    });
+    await expect(session.fs.stat("result")).rejects.toThrow(/closed or released/);
+    expect(session.state).toBe("TERMINATED");
+    expect(rpc.createSessionCredential).toHaveBeenCalledOnce();
+  });
+
+  it("refuses named users if the resumed host no longer supports them", async () => {
+    const rpc = makeRpcClient();
+    const session = new Session(rpc as never, makeSessionProto(), "lx_test", "", undefined, 1000, {
+      credential: create(SessionCredentialSchema, {
+        credential: "preissued",
+        fileUserSupported: true,
+        runAsUserSupported: true,
+      }),
+    });
+    const resumed = makeDataPlaneRunClient();
+    vi.spyOn(transport, "createDataPlaneClient").mockReturnValue(resumed as never);
+    rpc.createSessionCredential
+      .mockRejectedValueOnce(paused)
+      .mockResolvedValue(makeCredentialResponse(DataPlaneRouteStatus.VERIFIED));
+    await Promise.all([
+      expect(session.fs.stat("result", { user: "root" })).rejects.toBeInstanceOf(CapabilityUnavailableError),
+      expect(session.exec("id", { user: "root" })).rejects.toBeInstanceOf(CapabilityUnavailableError),
+    ]);
+    expect(rpc.resumeSession).toHaveBeenCalledOnce();
+    expect(resumed.stat).not.toHaveBeenCalled();
+    expect(resumed.run).not.toHaveBeenCalled();
+    session.release();
+  });
+
+  it("never replays a dispatched command that reports a paused state", async () => {
+    const rpc = makeRpcClient();
+    const dataPlane = makeDataPlaneRunClient({ runErrorByCwd: { project: paused } });
+    const session = makeSession(rpc, dataPlane);
+    await expect(session.exec("pwd", { cwd: "project" })).rejects.toBeInstanceOf(InvalidStateError);
+    expect(dataPlane.run).toHaveBeenCalledOnce();
+    expect(rpc.createSessionCredential).not.toHaveBeenCalled();
+    expect(rpc.resumeSession).not.toHaveBeenCalled();
   });
 });
 

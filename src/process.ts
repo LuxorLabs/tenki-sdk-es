@@ -227,13 +227,23 @@ export function run(_session: Session, _argv: string[], _options?: ProcessRunOpt
   // Set when the host started the run as the wrong user: it is killed and its output dropped before the refusal.
   let refused = false;
   const responses = (async function* () {
-    if (options?.user) await session.requireRunAsUser();
-    const deadline = Date.now() + session.dataPlaneReadyBudgetMs();
+    options?.signal?.throwIfAborted();
+    let host: Awaited<ReturnType<Session["requireDataPlane"]>> | undefined;
+    let deadline = 0;
     let reauthAttempted = false;
     for (let attempt = 0; ; attempt++) {
       const activeOutbound = outbound;
       traceRunTiming(session.id, runStartedAt, "attempt_begin", { attempt });
-      const dataPlane = await session.requireDataPlane(false);
+      const dataPlane = await session.requireDataPlane(false, {
+        kind: "run",
+        user: options?.user,
+        signal: rpcAbort.signal,
+      });
+      // Each host gets a full budget, so an automatic resume does not spend the new host's.
+      if (dataPlane !== host) {
+        host = dataPlane;
+        deadline = Date.now() + session.dataPlaneReadyBudgetMs();
+      }
       traceRunTiming(session.id, runStartedAt, "data_plane_ready", { attempt });
       if (abandonedOnce) return;
       const activeResponses = unwrapDataPlaneRun(

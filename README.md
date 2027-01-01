@@ -194,6 +194,11 @@ It throws `SnapshotNotDurableError` if the upload ends without getting there, an
 
 ### Resume
 
+File operations and commands (`run`, `exec`, and `stream`) automatically resume a paused sandbox before starting.
+Concurrent calls on the same handle share the resume. Resuming restarts compute billing.
+Set `new LuxorSandbox({ autoResume: false })` to keep the paused-state error.
+If another client pauses the sandbox, call `await session.refresh()` or get a fresh handle with `await client.get(session.id)` before using it.
+
 `resume()` resolves once the session is `RUNNING`, so the next call can use it right away.
 It throws `ResumeFailedError` with the restore error if the session falls back to `PAUSED`.
 If the call's deadline passes first, it throws `ResumeWaitTimeoutError`; the resume may still land, so call `waitResumed()` to keep waiting.

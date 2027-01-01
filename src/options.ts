@@ -21,6 +21,8 @@ export interface ClientOptions {
   rootCertificates?: RootCertificates;
   timeoutMs?: number;
   dataPlaneReadyTimeoutMs?: number;
+  /** Resume paused sessions before file operations and commands. Defaults to true. */
+  autoResume?: boolean;
   /**
    * Maximum time without upload progress while data is sent or the sandbox is awaited, in milliseconds; time spent
    * waiting for the caller's next bytes does not count. Defaults to 30,000.

@@ -171,6 +171,14 @@ describe("DataPlaneEndpointHints", () => {
     expect(hints.current()).toBe("");
   });
 
+  it("discards endpoint discovery that crosses a pause", async () => {
+    const hints = new DataPlaneEndpointHints();
+    const previous = hints.resolve(async () => "https://previous.test");
+    hints.clear();
+    await expect(previous).resolves.toBe("");
+    expect(hints.current()).toBe("");
+  });
+
   it("singleflights concurrent endpoint discovery", async () => {
     const hints = new DataPlaneEndpointHints();
     let release!: (endpoint: string) => void;

@@ -47,6 +47,7 @@ export class DataPlaneEndpointHints {
 
   clear(): void {
     this.endpoint = "";
+    this.resolving = undefined;
   }
 
   async resolve(resolveEndpoint: () => Promise<string>): Promise<string> {
@@ -54,10 +55,12 @@ export class DataPlaneEndpointHints {
       if (this.endpoint) return this.endpoint;
       const owner = !this.resolving;
       if (owner) {
-        this.resolving = resolveEndpoint().then((endpoint) => {
+        const pending = resolveEndpoint().then((endpoint) => {
+          if (this.resolving !== pending) return "";
           this.remember(endpoint);
           return endpoint;
         });
+        this.resolving = pending;
       }
       const resolving = this.resolving;
       if (!resolving) continue;
@@ -103,6 +106,10 @@ export class DataPlaneCredentialManager {
     return { credential: this.#credential, bound: true };
   }
 
+  expired(): boolean {
+    return this.expiresAt !== undefined && this.expiresAt.getTime() <= Date.now();
+  }
+
   /** Bind an unbound credential to the first endpoint the session resolves to. */
   adoptEndpoint(endpoint: string): void {
     if (this.#credential && !this.#endpoint) this.#endpoint = endpoint;
@@ -134,7 +141,7 @@ export class DataPlaneCredentialManager {
     let attempt = 0;
     while (!this.stopped) {
       try {
-        if (await this.session.renewDataPlaneCredential()) return;
+        if ((await this.session.renewDataPlaneCredential()) || this.stopped) return;
       } catch (err) {
         // Retry only transient readiness errors; stop on terminal route failure or fatal errors (auth/not-found) instead of spinning forever, and never rethrow out of this fire-and-forget loop.
         const retryable =
